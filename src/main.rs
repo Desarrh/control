@@ -5,6 +5,8 @@
 mod affichage;
 mod app;
 mod avis;
+#[cfg(feature = "capture")]
+mod capture;
 mod cli;
 mod dessin;
 mod ecran;
@@ -92,6 +94,11 @@ struct Runner {
     textures: Option<egui::TexturesDelta>,
     /// arguments du lancement (commande à appliquer une fois prêt)
     args: Vec<String>,
+    /// séquence à capturer (`CENTRE_SEQUENCE`, feature `capture`) et agrandissement (`CENTRE_ECHELLE`)
+    #[cfg(feature = "capture")]
+    seq: Option<capture::Seq>,
+    #[cfg(feature = "capture")]
+    echelle: f32,
 }
 
 fn hwnd_of(w: &Window) -> isize {
@@ -113,6 +120,10 @@ impl Runner {
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return };
         let mut raw = gfx.egui.take_egui_input(&gfx.window);
         socle::testmode::prepare_input(&mut raw);
+        #[cfg(feature = "capture")]
+        if let Some(s) = self.seq.as_mut() {
+            s.entree(&mut raw, self.ctx.pixels_per_point(), app.hab.fond_actif().source.est_uni() || app.hab.calques().is_some() || app.hab.erreur().is_some());
+        }
         let out = self.ctx.run_ui(raw, |ui| app.frame(ui));
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -135,6 +146,10 @@ impl Runner {
             gfx.renderer.render(&mut target, &prims, &delta, out.pixels_per_point);
         }
         delta.clear();
+        #[cfg(feature = "capture")]
+        if self.seq.as_mut().is_some_and(|s| s.image(&buf, w.get(), h.get())) {
+            std::process::exit(0);
+        }
         let _ = buf.present();
         self.frames += 1;
         // essais : `CENTRE_CAPTURE=fichier.png` avec le mode test → capture PrintWindow puis sortie
@@ -157,6 +172,10 @@ impl Runner {
                 self.redraw();
             }
         }
+        #[cfg(feature = "capture")]
+        if self.seq.is_some() {
+            self.redraw();
+        }
         self.after();
     }
 
@@ -178,6 +197,8 @@ impl Runner {
         let (l, t, r, b) = tray::zone_travail();
         let w = (app::LARGEUR as f64).min((r - l) as f64 / k - 40.0);
         let h = (app::HAUTEUR as f64).min((b - t) as f64 / k - 40.0);
+        #[cfg(feature = "capture")]
+        let (w, h) = (w * self.echelle as f64, h * self.echelle as f64);
         let _ = g.window.request_inner_size(LogicalSize::new(w, h));
         let (pw, ph) = ((w * k) as i32, (h * k) as i32);
         g.window.set_outer_position(PhysicalPosition::new(l + (r - l - pw) / 2, t + (b - t - ph) / 2));
@@ -291,6 +312,10 @@ impl ApplicationHandler<UserEvent> for Runner {
         let renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
         let importes = stockage::importer();
         let mut a = app::App::new(&self.ctx, test);
+        #[cfg(feature = "capture")]
+        if self.seq.is_some() {
+            self.ctx.set_zoom_factor(dessin::ZOOM * self.echelle);
+        }
         if !importes.is_empty() {
             avis::ok(socle::tr!("Réglages repris de : {a}", a = importes.join(", ")));
         }
@@ -602,7 +627,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, next_repaint: None, start_hidden, cachee_a: None, frames: 0, attente: 0, textures: None, args };
+    let mut runner = Runner { ctx, gfx: None, app: None, next_repaint: None, start_hidden, cachee_a: None, frames: 0, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
     let _ = event_loop.run_app(&mut runner);
 }
 

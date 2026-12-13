@@ -250,6 +250,12 @@ impl Module {
     }
 
     pub fn etat(&self) -> Etat {
+        // capture de séquence (feature `capture`) : des appareils inventés, jamais de serveur
+        #[cfg(feature = "capture")]
+        if self.lien.is_none() && crate::capture::active() {
+            let v = |nom: &str, genre| fil::Vue { cle: nom.into(), nom: nom.into(), genre, zones: vec![], modes: vec![], actif: String::new() };
+            return Etat { connecte: true, message: String::new(), appareils: vec![v("Board", 0), v("Memory A", 1), v("Memory B", 1), v("Graphics", 2), v("Strip", 4)] };
+        }
         self.lien.as_ref().and_then(|l| l.etat.lock().ok().map(|e| e.clone())).unwrap_or_else(|| Etat { message: tr!("OpenRGB non utilisé en mode test").into(), ..Default::default() })
     }
 
