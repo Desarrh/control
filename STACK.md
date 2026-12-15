@@ -133,6 +133,11 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Socle v0.7.4 (v0.15.1)
+
+- **Recherche de mise à jour** sans l'API GitHub (60 requêtes par heure et par adresse) : redirection de `releases/latest`, puis fichier `SHA256SUMS` de la version. **À chaque publication**, joindre `SHA256SUMS` (`C:\Dev\outils\sommes.ps1 Control.exe Centre.exe <zip>`) dans la même commande `gh release create`, et garder les noms de fichiers : les versions ≤ 0.15.0 passent encore par l'API et `digest`.
+- **Essais** (socle v0.7.3) : rien n'est écrit dans les vrais dossiers de l'utilisateur. Vraie mise à jour : attendre une minute après la publication.
+
 ### Socle v0.7.2 (v0.15.0) : même thème partout
 
 - **Thème reçu** (partagé ou importé) : il remplace toute l'apparence. Ce qui y échappait dans Control : arrondi des tuiles de l'accueil (26 au départ, `hab.arrondi()` dès qu'il est choisi ou reçu : `dessin::coin_tuile`), couleurs inversées (`dessin::inverse`, maintenant texte et `popup` du thème), heure de l'accueil et icône d'une bascule active (blanc fixe). L'heure a une zone de verre sur tous les fonds d'image sauf Spotlight. Restent fixes : arc-en-ciel des LED, rouge du micro coupé, et les petites fenêtres natives (HUD, voyant du micro, rappel du soir, messages près de l'horloge).
