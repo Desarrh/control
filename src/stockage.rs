@@ -13,7 +13,7 @@ static NOM: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 /// Tout au début de `main` : déplace les données de l'ancien nom (hors mode test, sauf
 /// `SOCLE_RENOMMAGE=1`). Le nom renvoyé sert à tout pendant la session.
 pub fn init() -> &'static str {
-    *NOM.get_or_init(|| if !socle::testmode::enabled() || renommage_force() { socle::instance::renommage(ANCIEN, NOUVEAU) } else { NOUVEAU })
+    NOM.get_or_init(|| if !socle::testmode::enabled() || renommage_force() { socle::instance::renommage(ANCIEN, NOUVEAU) } else { NOUVEAU })
 }
 
 fn renommage_force() -> bool {

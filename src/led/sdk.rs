@@ -345,7 +345,7 @@ pub mod faux {
         for z in &a.zones {
             texte(&mut v, &z.nom);
             for x in [1, z.min, z.max, z.leds] {
-                v.extend_from_slice(&(x as u32).to_le_bytes());
+                v.extend_from_slice(&x.to_le_bytes());
             }
             // une carte matricielle 1 × 2 pour exercer la lecture
             v.extend_from_slice(&16u16.to_le_bytes());
@@ -378,6 +378,7 @@ pub mod faux {
 
     /// Serveur sur un port libre. Renvoie (port, paquets reçus, appareils servis).
     pub type Recus = Arc<Mutex<Vec<(u32, u32, Vec<u8>)>>>;
+    #[allow(clippy::type_complexity)]
     pub fn serveur(appareils: Vec<Appareil>) -> (u16, Recus, Arc<Mutex<Vec<Appareil>>>, Arc<Mutex<Option<TcpStream>>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();

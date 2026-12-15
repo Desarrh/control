@@ -114,10 +114,7 @@ impl Rendu {
         let rb = b.retro.unwrap_or(orig) as f32;
         let r = (ra + (rb - ra) * t).round() as u8;
         let retro = if a.retro.is_none() && b.retro.is_none() { None } else { Some(r) };
-        let mut gain = [0.0; 3];
-        for i in 0..3 {
-            gain[i] = a.gain[i] + (b.gain[i] - a.gain[i]) * t;
-        }
+        let gain = std::array::from_fn(|i| a.gain[i] + (b.gain[i] - a.gain[i]) * t);
         Rendu { retro, gain }
     }
 

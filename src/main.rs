@@ -156,24 +156,22 @@ impl Runner {
         self.frames += 1;
         // essais : `CENTRE_CAPTURE=fichier.png` avec le mode test → capture PrintWindow puis sortie
         // (`CENTRE_CAPTURE_FOND` : attendre d'abord le fond d'image, 5 s au plus)
-        if socle::testmode::enabled() {
-            if let Some(f) = std::env::var_os("CENTRE_CAPTURE") {
+        if socle::testmode::enabled()
+            && let Some(f) = std::env::var_os("CENTRE_CAPTURE") {
                 let attendre = std::env::var_os("CENTRE_CAPTURE_FOND").is_some() && self.app.as_ref().is_some_and(|a| !a.hab.fond_actif().source.est_uni() && a.hab.calques().is_none() && a.hab.erreur().is_none()) && self.attente < 1000;
                 if attendre {
                     self.attente += 1;
                     self.frames = 0;
                     std::thread::sleep(Duration::from_millis(5));
                 } else if self.frames >= 8 {
-                    if let Some(g) = &self.gfx {
-                        if let Some((w, h, px)) = socle::testmode::capture(hwnd_of(&g.window)) {
+                    if let Some(g) = &self.gfx
+                        && let Some((w, h, px)) = socle::testmode::capture(hwnd_of(&g.window)) {
                             let _ = image::save_buffer(&f, &px, w, h, image::ColorType::Rgba8);
                         }
-                    }
                     std::process::exit(0);
                 }
                 self.redraw();
             }
-        }
         #[cfg(feature = "capture")]
         if self.seq.is_some() {
             self.redraw();
@@ -215,11 +213,10 @@ impl Runner {
     }
 
     fn hide(&mut self) {
-        if let Some(g) = &self.gfx {
-            if !socle::testmode::enabled() {
+        if let Some(g) = &self.gfx
+            && !socle::testmode::enabled() {
                 g.window.set_visible(false);
             }
-        }
         if let Some(a) = self.app.as_mut() {
             a.visible = false;
             a.on_hide();
@@ -324,11 +321,10 @@ impl ApplicationHandler<UserEvent> for Runner {
         if let Some(msg) = socle::crash::pending_toast(stockage::app(), "Control") {
             avis::erreur(msg);
         }
-        if let Ok(o) = std::env::var("CENTRE_ONGLET") {
-            if let Some(o) = app::Onglet::TOUS.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&o)) {
+        if let Ok(o) = std::env::var("CENTRE_ONGLET")
+            && let Some(o) = app::Onglet::TOUS.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&o)) {
                 a.r.onglet = o;
             }
-        }
         // capture de test : palette Ctrl+K ouverte (`CENTRE_PALETTE=<recherche>`)
         if let (true, Ok(q)) = (test, std::env::var("CENTRE_PALETTE")) {
             a.ouvrir_palette(&q);
@@ -475,14 +471,13 @@ impl ApplicationHandler<UserEvent> for Runner {
                 }
             }
         }
-        if let Some(t) = self.next_repaint {
-            if t <= Instant::now() {
+        if let Some(t) = self.next_repaint
+            && t <= Instant::now() {
                 self.next_repaint = None;
                 if self.visible() {
                     self.redraw();
                 }
             }
-        }
         match next {
             Some(t) if t > Instant::now() => el.set_control_flow(ControlFlow::WaitUntil(t)),
             Some(_) => el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))),

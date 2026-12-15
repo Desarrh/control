@@ -104,6 +104,7 @@ struct Nvml {
 }
 
 impl Nvml {
+    #[allow(clippy::missing_transmute_annotations)] // le type est celui du champ ou du `let`
     fn charger() -> Option<Nvml> {
         // System32 seulement : pas de DLL prise dans le dossier courant.
         let nom: Vec<u16> = "nvml.dll\0".encode_utf16().collect();

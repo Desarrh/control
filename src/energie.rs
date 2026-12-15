@@ -89,11 +89,14 @@ enum Action {
     CafeStop,
 }
 
+/// Plans lus (GUID, nom) et GUID du plan actif, avec l'heure de lecture.
+type Lecture = (Instant, Vec<(String, String)>, Option<String>);
+
 pub struct Module {
     sys: Box<dyn Systeme>,
     /// plan d'avant (GUID), pour `retablir`
     pub avant: Option<String>,
-    cache: RefCell<Option<(Instant, Vec<(String, String)>, Option<String>)>>,
+    cache: RefCell<Option<Lecture>>,
     min: Minuterie,
     alerte: bool,
     cafe: Cafe,
@@ -460,11 +463,10 @@ impl Module {
     }
 
     pub fn flush(&mut self) {
-        if std::mem::take(&mut self.sale) {
-            if let Err(e) = stockage::sauver("energie", &self.r) {
+        if std::mem::take(&mut self.sale)
+            && let Err(e) = stockage::sauver("energie", &self.r) {
                 avis::erreur(e);
             }
-        }
     }
 
     // --- onglet -------------------------------------------------------------------------------

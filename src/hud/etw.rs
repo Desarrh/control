@@ -141,8 +141,7 @@ fn session() -> Result<(), u32> {
         }
     }
     let mut nom = wide(SESSION);
-    let mut lf = EVENT_TRACE_LOGFILEW::default();
-    lf.LoggerName = nom.as_mut_ptr();
+    let mut lf = EVENT_TRACE_LOGFILEW { LoggerName: nom.as_mut_ptr(), ..Default::default() };
     lf.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
     lf.Anonymous2.EventRecordCallback = Some(rappel);
     let t = unsafe { OpenTraceW(&mut lf) };

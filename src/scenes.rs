@@ -146,11 +146,10 @@ impl Module {
     }
 
     pub fn flush(&mut self) {
-        if std::mem::take(&mut self.sale) {
-            if let Err(e) = crate::stockage::sauver("scenes", &self.r) {
+        if std::mem::take(&mut self.sale)
+            && let Err(e) = crate::stockage::sauver("scenes", &self.r) {
                 crate::avis::erreur(e);
             }
-        }
     }
 
     /// Édition des scènes. `niveaux`, `sorties`, `plans` : choix proposés.

@@ -567,16 +567,14 @@ impl App {
     pub fn premier_plan(&mut self, pid: u32, exe: String, hwnd: isize) -> Option<String> {
         crate::journal::cause(tr!("premier plan : {exe}", exe = tray::cle(&exe)));
         if let Some(f) = self.jeux.premier_plan(pid, &exe) {
-            if !f.affichage.is_empty() {
-                if let Err(e) = self.affichage.appliquer(&f.affichage) {
+            if !f.affichage.is_empty()
+                && let Err(e) = self.affichage.appliquer(&f.affichage) {
                     avis::erreur(e);
                 }
-            }
-            if !f.energie.is_empty() {
-                if let Err(e) = self.energie.activer(&f.energie) {
+            if !f.energie.is_empty()
+                && let Err(e) = self.energie.activer(&f.energie) {
                     avis::erreur(e);
                 }
-            }
             tray::attendre_fin(pid);
         }
         let t = self.son.premier_plan(pid, &exe);
@@ -787,8 +785,8 @@ impl App {
                     }
                     // le calcul d'IA tournait pour l'absence : tout revient
                     let ia = self.scenes.trouver("ia");
-                    if ia.is_some() && self.scenes.active == ia {
-                        self.basculer_scene(ia.unwrap());
+                    if let Some(i) = ia.filter(|i| self.scenes.active == Some(*i)) {
+                        self.basculer_scene(i);
                     }
                     self.presence.ia_auto = false;
                     if let Some(m) = self.calcul_fini.take() {
@@ -913,11 +911,10 @@ impl App {
             return avis::info(t);
         }
         if let Some(a) = id.strip_prefix("act.").and_then(|a| Act::TOUS.into_iter().find(|x| format!("{x:?}") == a)) {
-            if let Some(i) = self.r.raccourcis.iter().position(|(b, _)| *b == a) {
-                if let Some(t) = self.raccourci(i) {
+            if let Some(i) = self.r.raccourcis.iter().position(|(b, _)| *b == a)
+                && let Some(t) = self.raccourci(i) {
                     avis::info(t);
                 }
-            }
             return;
         }
         if let Some(code) = socle::i18n::run_command(id) {
@@ -1118,15 +1115,14 @@ impl App {
                     self.out.quit = true;
                 }
             });
-            if let Some(m) = self.maj.clone() {
-                if ui.button(tr!(socle::i18n::txt::MAJ_DISPO, v = m.tag)).on_hover_text(tr!(socle::i18n::txt::MAJ_INFOBULLE)).clicked() {
+            if let Some(m) = self.maj.clone()
+                && ui.button(tr!(socle::i18n::txt::MAJ_DISPO, v = m.tag)).on_hover_text(tr!(socle::i18n::txt::MAJ_INFOBULLE)).clicked() {
                     self.flush();
                     match UPDATER.install(&m, &|_| {}).and_then(|exe| socle::update::relaunch(&exe)) {
                         Ok(()) => self.out.quit = true,
                         Err(e) => avis::erreur(tr!(socle::i18n::txt::MAJ_IMPOSSIBLE, e = e)),
                     }
                 }
-            }
         });
     }
 
@@ -1576,6 +1572,7 @@ fn titre_tuile(ui: &mut Ui, p: &Colors, r: Rect, icone: Option<Icon>, titre: &st
 /// si le texte agrandi touche le titre, remontés pour finir au-dessus de `bas`. Les grandes
 /// valeurs grandissent moins que le texte (racine du facteur). Un détail qui ne tient plus
 /// passe dans l'infobulle de la valeur : rien n'est coupé ni superposé.
+#[allow(clippy::too_many_arguments)]
 fn valeur_tuile(ui: &mut Ui, p: &Colors, r: Rect, titre: Rect, (v, ecart, tv, td): (f32, f32, f32, f32), grand: &str, detail: &str, bas: f32) {
     let fv = dessin::fd(tv / dessin::texte(ui).sqrt());
     let (hv, hd) = (ui.fonts_mut(|f| f.row_height(&fv)), ui.fonts_mut(|f| f.row_height(&dessin::f(td))));
@@ -1746,6 +1743,22 @@ fn led_icone(p: &egui::Painter, r: egui::Rect) {
     }
 }
 
+/// Logo de la colonne : l'icône de l'appli (carte en verre), réduite une fois à la taille exacte en pixels.
+fn logo_texture(ctx: &egui::Context, px: u32) -> egui::TextureHandle {
+    let id = Id::unique("centre-logo");
+    let px = px.clamp(16, 256);
+    if let Some((n, t)) = ctx.data(|d| d.get_temp::<(u32, egui::TextureHandle)>(id))
+        && n == px
+    {
+        return t;
+    }
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    let img = image::imageops::resize(&img, px, px, image::imageops::FilterType::Lanczos3);
+    let tex = ctx.load_texture("centre-logo", egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], img.as_raw()), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, (px, tex.clone())));
+    tex
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1891,20 +1904,4 @@ mod tests {
         let noms: Vec<_> = a.son.moteur.reglages.profils.iter().map(|p| p.nom.as_str()).collect();
         assert_eq!(noms, ["Soirée", "Valo"]);
     }
-}
-
-/// Logo de la colonne : l'icône de l'appli (carte en verre), réduite une fois à la taille exacte en pixels.
-fn logo_texture(ctx: &egui::Context, px: u32) -> egui::TextureHandle {
-    let id = Id::unique("centre-logo");
-    let px = px.clamp(16, 256);
-    if let Some((n, t)) = ctx.data(|d| d.get_temp::<(u32, egui::TextureHandle)>(id))
-        && n == px
-    {
-        return t;
-    }
-    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
-    let img = image::imageops::resize(&img, px, px, image::imageops::FilterType::Lanczos3);
-    let tex = ctx.load_texture("centre-logo", egui::ColorImage::from_rgba_unmultiplied([px as usize, px as usize], img.as_raw()), egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(id, (px, tex.clone())));
-    tex
 }

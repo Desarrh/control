@@ -127,11 +127,10 @@ impl Module {
             if f.ecran != Action::Garder {
                 d.ecran.push(ProfilEcran { exe: f.exe.clone(), action: f.ecran.clone(), plein_ecran: f.plein_ecran });
             }
-            if let Ok(regles) = parse_regles(&f.son) {
-                if !regles.is_empty() {
+            if let Ok(regles) = parse_regles(&f.son)
+                && !regles.is_empty() {
                     d.son.push(ProfilSon { nom: f.exe.clone(), declencheur: f.exe.clone(), regles });
                 }
-            }
             match f.hud {
                 Hud::Auto => {}
                 Hud::Toujours => d.hud_jeux.push(format!("{}.exe", f.exe)),
@@ -181,11 +180,10 @@ impl Module {
     }
 
     pub fn flush(&mut self) {
-        if std::mem::take(&mut self.sale) {
-            if let Err(e) = crate::stockage::sauver("jeux", &self.r) {
+        if std::mem::take(&mut self.sale)
+            && let Err(e) = crate::stockage::sauver("jeux", &self.r) {
                 crate::avis::erreur(e);
             }
-        }
     }
 
     /// Édition des fiches. Renvoie vrai si une fiche a changé (il faut redistribuer).

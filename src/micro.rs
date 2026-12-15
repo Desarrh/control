@@ -191,7 +191,7 @@ mod voyant {
             let (g, t, d, b) = crate::tray::zone_travail();
             let m = u(12);
             let c = COIN.load(Ordering::Relaxed);
-            let x = if c % 2 == 0 { g + m } else { d - l - m };
+            let x = if c.is_multiple_of(2) { g + m } else { d - l - m };
             let y = if c < 2 { t + m } else { b - h - m };
             SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, l + 1, h + 1, h, h), 1);
             SetWindowPos(hwnd, HWND_TOPMOST, x, y, l, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);

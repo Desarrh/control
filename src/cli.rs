@@ -77,11 +77,10 @@ pub fn local(de: Option<&str>, args: &[String], test: bool) -> Option<(i32, Stri
         });
     }
     // anciennes commandes de Pénombre : vérifiées ici (le Centre ne peut pas répondre)
-    if de == Some("penombre") && ecran::cli::est_commande(args) {
-        if let Err(e) = ecran::cli::parse(args) {
+    if de == Some("penombre") && ecran::cli::est_commande(args)
+        && let Err(e) = ecran::cli::parse(args) {
             return Some((1, e));
         }
-    }
     None
 }
 
@@ -173,13 +172,11 @@ pub fn executer(app: &mut App, args: &[String]) -> (i32, String) {
             None => (1, tr!("Commande d'écran invalide").into()),
         },
         _ => {
-            for r in [app.affichage.cli(&args), app.energie.cli(&args), app.micro.cli(&args), app.hud.cli(&args), app.led.cli(&args)] {
-                if let Some(r) = r {
-                    return match r {
-                        Ok(t) => (0, t),
-                        Err(e) => (1, e),
-                    };
-                }
+            if let Some(r) = [app.affichage.cli(&args), app.energie.cli(&args), app.micro.cli(&args), app.hud.cli(&args), app.led.cli(&args)].into_iter().flatten().next() {
+                return match r {
+                    Ok(t) => (0, t),
+                    Err(e) => (1, e),
+                };
             }
             (1, format!("{}\n{AIDE}", tr!("Commande inconnue : {c}", c = p)))
         }

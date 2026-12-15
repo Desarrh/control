@@ -30,11 +30,10 @@ static REVEIL: Mutex<Option<Sender<()>>> = Mutex::new(None);
 
 /// Un appareil vient peut-être de se connecter ou de partir : relire bientôt.
 pub fn reveiller() {
-    if let Ok(g) = REVEIL.lock() {
-        if let Some(tx) = g.as_ref() {
+    if let Ok(g) = REVEIL.lock()
+        && let Some(tx) = g.as_ref() {
             let _ = tx.send(());
         }
-    }
 }
 
 unsafe extern "system" fn notif(_h: HCMNOTIFICATION, _c: *const core::ffi::c_void, _a: CM_NOTIFY_ACTION, _d: *const CM_NOTIFY_EVENT_DATA, _n: u32) -> u32 {
@@ -140,7 +139,7 @@ fn prop(d: u32, k: &DEVPROPKEY) -> Option<Vec<u8>> {
 
 fn prop_textes(d: u32, k: &DEVPROPKEY) -> Vec<String> {
     let b = prop(d, k).unwrap_or_default();
-    textes(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+    textes(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
 }
 
 /// Un nœud Windows, réduit à ce qui sert ici.

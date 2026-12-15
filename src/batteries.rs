@@ -140,11 +140,10 @@ impl Reglages {
                 Some(_) => {}
             }
             // XInput répond pour la manette branchée maintenant : toujours actuel
-            if let Some(m) = self.valeurs.get_mut(&a.id) {
-                if a.connecte && matches!(c, Charge::Niveau(_)) && m.date.is_none_or(|d| now.saturating_sub(d) > ANCIEN / 2) {
+            if let Some(m) = self.valeurs.get_mut(&a.id)
+                && a.connecte && matches!(c, Charge::Niveau(_)) && m.date.is_none_or(|d| now.saturating_sub(d) > ANCIEN / 2) {
                     m.date = Some(now);
                 }
-            }
         }
         self.valeurs != avant
     }
@@ -246,11 +245,10 @@ impl Module {
     }
 
     pub fn flush(&mut self) {
-        if std::mem::take(&mut self.sale) {
-            if let Err(e) = crate::stockage::sauver("batteries", &self.r) {
+        if std::mem::take(&mut self.sale)
+            && let Err(e) = crate::stockage::sauver("batteries", &self.r) {
                 crate::avis::erreur(e);
             }
-        }
     }
 
     /// Accueil, à droite de l'heure : une pastille par appareil connecté. Vrai si on a cliqué.

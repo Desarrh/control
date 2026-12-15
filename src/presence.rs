@@ -228,12 +228,11 @@ impl Module {
                 }
                 _ => {}
             }
-            if let Some(d) = self.absence.depuis {
-                if self.r.ecran_min > 0 && !self.absence.ecran && now.saturating_duration_since(d) >= Duration::from_secs(self.r.ecran_min as u64 * 60) {
+            if let Some(d) = self.absence.depuis
+                && self.r.ecran_min > 0 && !self.absence.ecran && now.saturating_duration_since(d) >= Duration::from_secs(self.r.ecran_min as u64 * 60) {
                     self.absence.ecran = true;
                     a.push(Action::EteindreEcran);
                 }
-            }
         }
         // --- calcul d'IA : seulement pendant l'absence (ou la scène IA déjà lancée)
         if self.absent() || self.ia_auto {
@@ -396,11 +395,10 @@ impl Module {
 
     pub fn flush(&mut self) {
         self.ecrire(false);
-        if std::mem::take(&mut self.sale) {
-            if let Err(e) = crate::stockage::sauver("presence", &self.r) {
+        if std::mem::take(&mut self.sale)
+            && let Err(e) = crate::stockage::sauver("presence", &self.r) {
                 crate::avis::erreur(e);
             }
-        }
     }
 
     pub fn resume(&self) -> String {

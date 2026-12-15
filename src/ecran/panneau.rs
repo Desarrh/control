@@ -440,12 +440,11 @@ impl Module {
     pub fn tick(&mut self) -> Option<Duration> {
         // un profil « plein écran » au premier plan : on vérifie chaque seconde (rien sinon)
         let mut reveil = Duration::from_secs(30);
-        if let Some((exe, h)) = self.premier.clone() {
-            if self.r.profils.iter().any(|p| p.plein_ecran && cle_exe(&p.exe) == cle_exe(&exe)) {
+        if let Some((exe, h)) = self.premier.clone()
+            && self.r.profils.iter().any(|p| p.plein_ecran && cle_exe(&p.exe) == cle_exe(&exe)) {
                 self.plein = tray::plein_ecran(h);
                 reveil = Duration::from_secs(1);
             }
-        }
         if let Some(t) = self.pause_fin {
             if t <= Instant::now() {
                 self.pause_fin = None;
@@ -466,11 +465,10 @@ impl Module {
         if self.fondu.is_some() {
             reveil = reveil.min(Duration::from_millis((self.r.fondu_ms / PAS_FONDU).max(15) as u64));
         }
-        if let (Some(c), None) = (self.calcul().2, self.r.manuel) {
-            if c.t < 1.0 {
+        if let (Some(c), None) = (self.calcul().2, self.r.manuel)
+            && c.t < 1.0 {
                 reveil = reveil.min(Duration::from_secs(5));
             }
-        }
         if self.sale {
             let t = *self.sale_depuis.get_or_insert_with(Instant::now);
             let reste = Duration::from_secs(1).saturating_sub(t.elapsed());

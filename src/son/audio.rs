@@ -92,13 +92,19 @@ impl Audio for Faux {
     }
     fn set_volume(&self, app: &str, v: f32) -> Result<(), String> {
         self.with(|e| match e.sessions.iter_mut().find(|s| s.app == app) {
-            Some(s) => Ok(s.volume = v.clamp(0.0, 1.0)),
+            Some(s) => {
+                let _: () = s.volume = v.clamp(0.0, 1.0);
+                Ok(())
+            },
             None => Err(format!("app introuvable : {app}")),
         })
     }
     fn set_muet(&self, app: &str, m: bool) -> Result<(), String> {
         self.with(|e| match e.sessions.iter_mut().find(|s| s.app == app) {
-            Some(s) => Ok(s.muet = m),
+            Some(s) => {
+                let _: () = s.muet = m;
+                Ok(())
+            },
             None => Err(format!("app introuvable : {app}")),
         })
     }
@@ -211,7 +217,7 @@ pub mod wasapi {
             let mut langs = vec![];
             if VerQueryValueW(buf.as_ptr() as *const c_void, &HSTRING::from("\\VarFileInfo\\Translation"), &mut ptr, &mut len).as_bool() && len >= 4 {
                 let t = std::slice::from_raw_parts(ptr as *const u16, len as usize / 2);
-                langs.extend(t.chunks_exact(2).map(|c| format!("{:04x}{:04x}", c[0], c[1])));
+                langs.extend(t.as_chunks::<2>().0.iter().map(|c| format!("{:04x}{:04x}", c[0], c[1])));
             }
             langs.extend(["040904b0".to_string(), "040904e4".to_string(), "040c04b0".to_string()]);
             for l in langs {

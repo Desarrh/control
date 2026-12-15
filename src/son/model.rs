@@ -185,11 +185,10 @@ impl Moteur {
                 if nouvelle && pct(s.volume) != v {
                     let _ = audio.set_volume(&s.app, v as f32 / 100.0);
                 }
-                if let Some(a) = self.actif.as_mut() {
-                    if !a.avant.iter().any(|(x, _)| *x == s.app) {
+                if let Some(a) = self.actif.as_mut()
+                    && !a.avant.iter().any(|(x, _)| *x == s.app) {
                         a.avant.push((s.app.clone(), None));
                     }
-                }
             } else if nouvelle {
                 match self.reglages.volumes.get(&s.app) {
                     Some(&m) if m != pct(s.volume) => {

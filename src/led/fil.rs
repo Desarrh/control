@@ -217,12 +217,11 @@ impl Fil {
                 }
                 Some(Msg::Liste(g)) if g == self.generation => {
                     self.envoye.clear();
-                    if let Some(c) = self.cnx.as_mut() {
-                        if let Err(e) = c.relire() {
+                    if let Some(c) = self.cnx.as_mut()
+                        && let Err(e) = c.relire() {
                             self.cnx = None;
                             self.message = e;
                         }
-                    }
                 }
                 Some(Msg::Liste(_) | Msg::Perdu(_)) => continue,
                 Some(m @ (Msg::Relire | Msg::Essai)) => {
@@ -583,7 +582,7 @@ mod tests {
     fn essai_dled() {
         let (tx, _rx) = mpsc::channel();
         let mut f = Fil::new(Options { port: 6742, tache: None, lampes: false, pompe: false, signal: rien }, tx, Default::default());
-        let cle = f.ouvrir().ok().expect("serveur").appareils.iter().find(|a| a.zones.iter().any(|z| z.nom == "D_LED1")).expect("carte mère").cle();
+        let cle = f.ouvrir().expect("serveur").appareils.iter().find(|a| a.zones.iter().any(|z| z.nom == "D_LED1")).expect("carte mère").cle();
         let mut l = Lien::demarrer(Options { port: 6742, tache: None, lampes: false, pompe: false, signal: rien });
         attendre(&l, |e| e.connecte);
         let tailles = ["D_LED1", "D_LED2"].map(|z| (cle.clone(), z.to_string(), 30)).to_vec();
@@ -608,7 +607,7 @@ mod tests {
         };
         let (tx, _rx) = mpsc::channel();
         let mut f = Fil::new(Options { port: 6742, tache: None, lampes: false, pompe: false, signal: rien }, tx, Default::default());
-        let mut c = f.ouvrir().ok().expect("serveur");
+        let mut c = f.ouvrir().expect("serveur");
         let cibles: Vec<usize> = (0..c.appareils.len()).filter(|&i| c.appareils[i].genre == genre).collect();
         let avant: Vec<Appareil> = cibles.iter().map(|&i| c.appareils[i].clone()).collect();
         for (&i, o) in cibles.iter().zip(&avant) {

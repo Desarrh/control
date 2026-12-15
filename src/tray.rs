@@ -107,11 +107,10 @@ const WM_SHOW_TOAST: u32 = WM_APP + 4;
 const WM_SET_PARLER: u32 = WM_APP + 5;
 
 pub fn send(e: Event) {
-    if let Ok(s) = SINK.lock() {
-        if let Some(f) = s.as_ref() {
+    if let Ok(s) = SINK.lock()
+        && let Some(f) = s.as_ref() {
             f(e);
         }
-    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -280,11 +279,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             match (lp as u32) & 0xffff {
                 WM_LBUTTONUP => send(Event::Basculer),
                 WM_RBUTTONUP | WM_CONTEXTMENU => menu(hwnd),
-                WM_MOUSEMOVE => {
-                    if !ECOUTE_MOLETTE.load(Ordering::Relaxed) {
+                WM_MOUSEMOVE
+                    if !ECOUTE_MOLETTE.load(Ordering::Relaxed) => {
                         ecouter(hwnd, true);
                     }
-                }
                 _ => {}
             }
             0
@@ -294,7 +292,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
         }
         WM_HOTKEY => {
-            let i = wp as usize;
+            let i = wp;
             if i == URGENCE.load(Ordering::Relaxed) {
                 crate::ecran::ecran::urgence(); // même si l'interface est bloquée
             }

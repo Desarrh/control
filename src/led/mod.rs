@@ -242,11 +242,10 @@ impl Module {
     }
 
     pub fn flush(&mut self) {
-        if std::mem::take(&mut self.sale) {
-            if let Err(e) = crate::stockage::sauver("led", &self.r) {
+        if std::mem::take(&mut self.sale)
+            && let Err(e) = crate::stockage::sauver("led", &self.r) {
                 crate::avis::erreur(e);
             }
-        }
     }
 
     pub fn etat(&self) -> Etat {
@@ -423,11 +422,10 @@ impl Module {
             let n = etat.appareils.len();
             let t = if etat.connecte || n > 0 { tr!("{n} appareils trouvés", n = n) } else { etat.message.clone() };
             ui.label(egui::RichText::new(t).color(if etat.connecte { pal.live } else { pal.muted }));
-            if socle::icons::button(ui, socle::icons::Icon::Refresh, 24.0, socle::icons::Look::tool(pal), tr!("Demander de nouveau la liste à OpenRGB et à Windows")).clicked() {
-                if let Some(l) = &self.lien {
+            if socle::icons::button(ui, socle::icons::Icon::Refresh, 24.0, socle::icons::Look::tool(pal), tr!("Demander de nouveau la liste à OpenRGB et à Windows")).clicked()
+                && let Some(l) = &self.lien {
                     l.relire();
                 }
-            }
         });
         let (e, pourquoi) = self.effectif();
         ui.label(muet(match &e {
@@ -510,11 +508,10 @@ impl Module {
                             }
                         }
                     });
-                    if let Some(Effet::Couleur(mut c)) = actuel {
-                        if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                    if let Some(Effet::Couleur(mut c)) = actuel
+                        && egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
                             choix = Some(Some(Effet::Couleur(c)));
                         }
-                    }
                     if let Some(c) = choix {
                         self.r.appareils.retain(|(k, _)| *k != a.cle);
                         if let Some(e) = c {

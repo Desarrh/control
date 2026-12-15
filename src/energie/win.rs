@@ -43,7 +43,7 @@ fn nom_plan(g: &GUID) -> String {
         if PowerReadFriendlyName(std::ptr::null_mut(), g, std::ptr::null(), std::ptr::null(), b.as_mut_ptr(), &mut n) != 0 {
             return guid_texte(g);
         }
-        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         String::from_utf16_lossy(&u)
     }
 }

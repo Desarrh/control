@@ -44,8 +44,8 @@ unsafe fn bits(hbm: HBITMAP) -> Option<(usize, usize, Vec<u8>)> {
             return None;
         }
         // BGRA prémultiplié → RGBA droit ; sans alpha du tout : opaque
-        let opaque = buf.chunks_exact(4).all(|p| p[3] == 0);
-        for p in buf.chunks_exact_mut(4) {
+        let opaque = buf.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+        for p in buf.as_chunks_mut::<4>().0 {
             p.swap(0, 2);
             if opaque {
                 p[3] = 255;
