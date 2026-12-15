@@ -422,11 +422,11 @@ mod tests {
 
     #[test]
     fn bascule_casque() {
-        let avec = [s("Enceintes (Realtek)", true), s("Casque (WH-1000XM4)", false)];
+        let avec = [s("Enceintes (Realtek)", true), s("Casque (Studio Headphones)", false)];
         let sans = [s("Enceintes (Realtek)", false)];
         // casque branché → casque
         let (c, la) = bascule_auto(&avec, "Casque", "Enceintes", false);
-        assert_eq!((c.map(|s| s.nom.as_str()), la), (Some("Casque (WH-1000XM4)"), true));
+        assert_eq!((c.map(|s| s.nom.as_str()), la), (Some("Casque (Studio Headphones)"), true));
         // toujours branché : on ne touche plus (choix manuel respecté)
         assert_eq!(bascule_auto(&avec, "Casque", "Enceintes", true).0, None);
         // débranché → repli

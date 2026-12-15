@@ -9,7 +9,7 @@ Les réglages du PC en une seule appli : écran, son, micro, jeu (HUD), affichag
 - On **réutilise** le code des trois applis (copié avec leur historique de tests), on ne le réécrit pas : `src/ecran/` = Pénombre, `src/son/` = Mixeur, `src/hud/` = HUD.
 - Les anciennes commandes marchent toujours : de petits **relais** `Penombre.exe`, `Mixeur.exe`, `Hud.exe` restent aux anciens chemins (Stream Deck, préfixe `n` du Lanceur, mode Dodo de Tâches).
 - Principes : exe portable sans admin (DIRECTION.md §2), CPU ~0 % au repos, règle §0 pour les tests ; tout ce que le Centre change revient à la fermeture et à l'urgence, et, après un plantage, au lancement suivant (voir §5 et §8).
-- Hors périmètre v1 (validé) : Bluetooth (connexion du casque, batteries) et module Réseau (DNS, consommation par appli ; le ping ICMP du HUD existe déjà) → v2. Le **mode jeu** (scène Jeu) ne se déclenche qu'à la main (refus du déclenchement auto) ; les **fiches par jeu**, elles, s'appliquent au premier plan, comme les profils de Pénombre et Mixeur avant.
+- Hors périmètre v1 (validé) : connexion du casque Bluetooth (les batteries, en lecture seule, sont là depuis la v0.12.0) et module Réseau (DNS, consommation par appli ; le ping ICMP du HUD existe déjà) → v2. Le **mode jeu** (scène Jeu) ne se déclenche qu'à la main (refus du déclenchement auto) ; les **fiches par jeu**, elles, s'appliquent au premier plan, comme les profils de Pénombre et Mixeur avant.
 
 ## 2. Stack
 
@@ -52,6 +52,7 @@ Release : `Centre.exe` en asset direct et `centre-<version>-windows-x64.zip` (Ce
 | `src/energie.rs`, `src/energie/win.rs` | Plans d'alimentation, minuterie de mise en veille (durée, heure, fin de la vidéo par SMTC) avec alerte annulable, anti-veille |
 | `src/hud/` | HUD : `overlay.rs` (fenêtre GDI sur son thread), `etw.rs`, `images.rs`, `capteurs.rs`, `ping.rs`, `jeux.rs`, `reglages.rs` ; `mod.rs` = onglet et commandes |
 | `src/presence.rs`, `src/presence/win.rs` | Présence (v0.4.0) : « Je reviens » (absent : verrouillage ou inactivité), calcul d'IA sans l'utilisateur (charge GPU par processus, PDH « GPU Engine »), rituel du soir (rappels) ; décisions testées sur un faux système, Windows réel à part (SMTC, priorités, WM_CLOSE) |
+| `src/batteries.rs`, `src/batteries/win.rs` | Batteries des appareils Bluetooth et des manettes (v0.12.0), lecture seule : `win.rs` lit sur le fil `batteries` (propriétés des nœuds Bluetooth par `cfgmgr32`, niveau XInput) et réunit les nœuds par conteneur ; `batteries.rs` date les valeurs, décide de l'alerte, dessine l'accueil et la section de l'onglet Énergie |
 | `src/rappel.rs` | Incrustation GDI du rappel du soir (sans focus, boutons « Encore 10 min » et « Rituel du soir ») |
 | `src/led/` | LED : `waterforce.rs` (pompe AORUS WATERFORCE X, HID), `mod.rs` (réglages, **état voulu** = normal, niveau de l'écran, scène, jeu, raccourci ; onglet, CLI, Ctrl+K), `sdk.rs` (protocole OpenRGB : lecture des appareils, paquets de mode et de couleurs, faux serveur des tests), `fil.rs` (thread : connexion, reconnexion lente, tâche planifiée, état d'origine de chaque appareil), `lampes.rs` (éclairage dynamique de Windows) |
 
@@ -132,6 +133,15 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Batteries (v0.12.0)
+
+- **Source** : `DEVPKEY {104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2` (un octet, en %), posée par les pilotes de Windows sur le nœud mains libres d'un casque classique ou sur le nœud BLE. Aucun accès radio ni GATT direct : rien n'est connecté ni réveillé. `Windows.Gaming.Input` n'est pas utilisé (il ne répond qu'à la fenêtre active) ; XInput donne 4 niveaux, jamais convertis en pourcentage.
+- **Valeur ancienne** : Windows garde la dernière valeur après la déconnexion, sans date. Control suit donc tous les appareils appairés, même déconnectés, et date une valeur quand il la voit changer entre deux lectures de moins de 15 min. Sinon « date inconnue ». Au-delà de 6 h : « relevé il y a… ». Une souris dont la charge ne bouge pas pendant des jours est donc dite ancienne : c'est exact, Windows n'a rien donné de plus neuf.
+- **Rythme** : toutes les 5 min, puis 8 s et 75 s après une arrivée HID (`CM_Register_Notification`) ou un changement de périphérique audio. Environ 60 ms par lecture (build de développement), hors de l'interface.
+- **Alerte** : sous 15 % (ou « presque vide » en XInput), une fois par décharge (réarmée à 25 %), seulement sur une valeur datée de moins de 6 h et un appareil connecté depuis 1 min. Retenue, sans être perdue, en mode jeu, jeu au premier plan, plein écran, heures calmes, session verrouillée ou absence. Toast de 6 s, sans son ni focus.
+- **CLI** : `--etat --json`, clé `batteries` ; lecture directe dans le processus appelant, dates prises dans `batteries.json`.
+- **Essais** : appareils inventés en mode test ; `cargo test batteries_reelles -- --ignored --nocapture` lit la vraie machine, sans rien changer.
+
 ## 7. Intégrations
 
 | Appelant | Comment |
@@ -146,6 +156,8 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | RGB Fusion (Gigabyte) | fermé le 10/12/2026 (laissé installé, `C:\Program Files (x86)\GIGABYTE\RGBFusion\`). Aucune entrée de démarrage n'a été trouvée à retirer (ni clé Run, ni tâche, ni service, ni raccourci de démarrage ; la tâche `\GCC` de GIGABYTE Control Center était alors désactivée ; constatée **réactivée** le 12/12/2026, déclencheur « ouverture de session », sans doute par GCC lui-même quand il a été lancé pour la capture USB du 11/12 : non modifiée, voir §8). **Pour le réactiver** : quitter le Centre ou choisir « Laisser OpenRGB » dans l'onglet LED, arrêter le service OpenRGB (`services.msc`), puis lancer `RGBFusion.exe` en administrateur ; pour qu'il démarre avec Windows, activer l'option de démarrage dans RGB Fusion (ou la tâche `\GCC` dans le Planificateur de tâches). Deux logiciels RGB ensemble se disputent le SMBus |
 
 ## 8. Limites connues
+
+- Batteries : non vérifiées avec un appareil connecté (aucun ne l'était pendant l'essai réel) ; ni l'alerte réelle ni le rafraîchissement à la connexion n'ont été vus. Les souris et casques à récepteur USB propre n'exposent rien à Windows : absents de la liste.
 
 - **Non vérifié sur le vrai matériel** (règle §0) : rampe et DDC, sortie et volumes réels, micros coupés, voyant, touche « parler », changement de résolution, plans, mise en veille, anti-veille, coupure des notifications, overlay et ETW du HUD, raccourcis globaux.
 - Coupure des notifications : état WNF non documenté de l'assistant de concentration ; sans effet garanti sur « Ne pas déranger » de Windows 11 récent (ignoré en silence).
@@ -169,5 +181,5 @@ Mesures (release, mode test invisible, 10/12/2026) :
 ## 9. Pistes (à valider)
 
 - Calcul d'IA : limites de puissance et fréquences du GPU (NVML) volontairement pas touchées (risque) ; piste à valider.
-- v2 : Bluetooth (casque en un clic, batteries avec alerte à 15 %), Réseau (DNS, appli qui consomme). Le « ping du serveur du jeu » demanderait l'admin (statistiques TCP) et ne voit pas l'UDP : à reformuler.
+- v2 : Bluetooth (casque en un clic), Réseau (DNS, appli qui consomme). Le « ping du serveur du jeu » demanderait l'admin (statistiques TCP) et ne voit pas l'UDP : à reformuler.
 - Commandes encore à documenter côté README : `--veille-a`, `--profil`, `--pause`, `--noir`, `--report` (anciennes commandes de Pénombre et Mixeur, inchangées).

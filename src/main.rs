@@ -5,6 +5,7 @@
 mod affichage;
 mod app;
 mod avis;
+mod batteries;
 #[cfg(feature = "capture")]
 mod capture;
 mod cli;
@@ -36,7 +37,7 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowId};
 
 /// Tables de traduction (le français est la langue source). Une par module, réunies.
-pub const LANGUES: [(&str, &str); 7] = [
+pub const LANGUES: [(&str, &str); 8] = [
     ("en", include_str!("../lang/en.txt")),
     ("en", include_str!("../lang/en-micro.txt")),
     ("en", include_str!("../lang/en-affichage.txt")),
@@ -44,6 +45,7 @@ pub const LANGUES: [(&str, &str); 7] = [
     ("en", include_str!("../lang/en-hud.txt")),
     ("en", include_str!("../lang/en-led.txt")),
     ("en", include_str!("../lang/en-presence.txt")),
+    ("en", include_str!("../lang/en-batteries.txt")),
 ];
 
 /// Icône du micro (absente du socle) : capsule, arc et pied. `barre` : micro coupé.
@@ -425,6 +427,8 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                     // le fil des LED a du nouveau (liste, connexion) : juste redessiner
                     tray::Event::Led => None,
+                    // lecture des batteries arrivée (reprise dans `tick`)
+                    tray::Event::Batteries => None,
                     tray::Event::Session(v) => a.session(v),
                     tray::Event::Rappel(n) => a.rappel(n),
                 };
@@ -442,7 +446,11 @@ impl ApplicationHandler<UserEvent> for Runner {
                         a.son.rafraichir();
                         None
                     }
-                    son::veille::Signal::Peripheriques => a.son.peripheriques(),
+                    son::veille::Signal::Peripheriques => {
+                        // un casque Bluetooth vient peut-être d'arriver ou de partir
+                        batteries::reveiller();
+                        a.son.peripheriques()
+                    }
                 };
                 if let Some(t) = t {
                     self.dire(t);
@@ -462,8 +470,8 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
             // messages déposés hors de l'interface : à montrer
             if !a.visible {
-                for (_, t) in avis::prendre() {
-                    tray::toast(&t);
+                for (g, t) in avis::prendre() {
+                    if g == avis::Genre::Alerte { tray::toast_long(&t) } else { tray::toast(&t) }
                 }
             }
         }

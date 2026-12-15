@@ -108,6 +108,12 @@ const QUITTER: usize = 4;
 pub const AUTO: usize = 5;
 
 /// Commande postée à la fenêtre de contrôle (sans effet si le thread ne tourne pas).
+/// Un jeu au premier plan, d'après les réglages `r`, les fiches et la bibliothèque d'Ultimate.
+pub fn en_jeu(r: &Reglages) -> bool {
+    let (fj, fe) = FICHES.lock().map(|g| g.clone()).unwrap_or_default();
+    jeux::plein_ecran_exclusif() || jeux::premier_plan().is_some_and(|p| jeux::est_jeu(&p, &jeux::bibliotheque(), &fusion(&r.jeux, &fj), &fusion(&r.exclus, &fe), r.plein_ecran))
+}
+
 pub fn commander(code: usize) {
     let c = CTRL.load(Ordering::Relaxed) as HWND;
     if !c.is_null() {

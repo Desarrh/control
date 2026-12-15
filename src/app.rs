@@ -3,7 +3,7 @@
 //! Le dessin collecte des actions, appliquées ensuite (convention des apps).
 
 use crate::raccourcis::{self, Act};
-use crate::{affichage, avis, dessin, ecran, energie, hud, jeux, led, micro, presence, rappel, scenes, son, tray};
+use crate::{affichage, avis, batteries, dessin, ecran, energie, hud, jeux, led, micro, presence, rappel, scenes, son, tray};
 use egui::{Align2, Color32, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use socle::icons::{self, Icon, Look};
@@ -137,6 +137,7 @@ pub struct App {
     pub scenes: scenes::Module,
     pub jeux: jeux::Module,
     pub led: led::Module,
+    batteries: batteries::Module,
     pub r: Reglages,
     /// fond, verre et accent ; `composer` remplit le tampon avant le rendu d'egui
     pub hab: Habillage,
@@ -231,6 +232,7 @@ impl App {
             scenes: scenes::Module::new(),
             jeux: jeux::Module::new(),
             led: led::Module::new(test),
+            batteries: batteries::Module::new(test),
             suspendus: false,
             fin_saisie: false,
             defiler: None,
@@ -638,6 +640,7 @@ impl App {
         if let Some(d) = self.led.tick(n.as_deref()) {
             t = t.map(|t| t.min(d));
         }
+        self.tick_batteries();
         self.maj_tray();
         self.noter_a_retablir();
         crate::journal::oublier();
@@ -671,6 +674,7 @@ impl App {
         self.jeux.flush();
         self.hud.flush();
         self.led.flush();
+        self.batteries.flush();
         self.presence.flush();
         if std::mem::take(&mut self.sale) {
             let _ = crate::stockage::sauver("centre", &self.r);
@@ -738,6 +742,19 @@ impl App {
             self.appliquer_presence(a);
         }
         Some(self.presence_suivante.saturating_duration_since(now))
+    }
+
+    /// Batterie faible : un petit message, retenu tant que l'utilisateur joue, regarde en plein
+    /// écran ou n'est pas là (il part ensuite, au plus 30 s après).
+    fn tick_batteries(&mut self) {
+        self.batteries.recevoir();
+        let jeu = self.scenes.trouver("jeu");
+        let mode_jeu = jeu.is_some() && self.scenes.active == jeu;
+        let (hud, absent) = (&self.hud, self.presence.absent());
+        if let Some(t) = self.batteries.alerte(|| mode_jeu || absent || (!socle::testmode::enabled() && (tray::occupe() || hud.en_jeu()))) {
+            avis::alerte(t);
+        }
+        self.batteries.flush();
     }
 
     pub fn session(&mut self, verrou: bool) -> Option<String> {
@@ -939,7 +956,7 @@ impl App {
         }
         for (g, t) in avis::prendre() {
             match g {
-                avis::Genre::Info => self.toasts.info(t),
+                avis::Genre::Info | avis::Genre::Alerte => self.toasts.info(t),
                 avis::Genre::Ok => self.toasts.ok(t),
                 avis::Genre::Erreur => self.toasts.error(t),
             }
@@ -978,6 +995,10 @@ impl App {
             // entre elles ; grille de 96 points du haut à 30 du bas, 36 à droite
             let z = Rect::from_min_max(pos2(col.right() + 20.0, s.top() + 96.0), pos2(s.right() - 36.0, s.bottom() - 30.0));
             self.horloge(ui, pos2(z.left(), s.top() + 42.0));
+            // batteries : à droite de l'heure, rien si aucun appareil n'est connecté
+            if self.batteries.accueil(ui, &pal, Rect::from_min_max(pos2(z.left() + 130.0, s.top() + 16.0), pos2(z.right(), s.top() + 68.0))) {
+                self.ouvrir_onglet(Onglet::Energie);
+            }
             self.accueil(ui, &pal, z);
         } else {
             let panneau = Rect::from_min_max(pos2(col.right() + 20.0, s.top() + 16.0), pos2(s.right() - 16.0, s.bottom() - 16.0));
@@ -1150,6 +1171,7 @@ impl App {
             Onglet::Affichage => self.affichage.ui(ui, pal),
             Onglet::Energie => {
                 self.energie.ui(ui, pal);
+                self.batteries.ui(ui, pal);
                 if self.presence.en_soiree() {
                     dessin::section(ui, |ui| {
                         if ui.button(tr!("Rituel du soir")).clicked() {

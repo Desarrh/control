@@ -19,6 +19,8 @@ Control replaces three earlier apps and keeps their commands working:
 | **Away / AI / bedtime** | Pause media, dim LEDs and mute the mic when you leave; full-performance AI scene while you are away (no sleep, priorities, end-of-job notice); bedtime reminders that get more insistent | new |
 | **LEDs** | Every RGB device OpenRGB sees (motherboard, RAM, GPU, ARGB strips, keyboards, mice) plus Windows Dynamic Lighting and its own driver for the GIGABYTE AORUS WATERFORCE X liquid cooler: one color, hardware modes, all off, per device; dim red in the evening and off at night with the screen levels | new |
 
+**Batteries** (v0.12.0): the charge of connected Bluetooth devices (headset, mouse, keyboard, controller) on the Home tab, next to the clock, with details in the Power tab. Control only reads what Windows already knows: it never pairs, connects or wakes a device. Windows keeps the last value for months without dating it, so Control says when a value is old or of unknown age, and shows "not reported" for devices that say nothing. Xbox controllers may only give a rough level (low, medium, full). One quiet notice below 15 %, once per discharge, never while gaming or in full screen; it can be turned off.
+
 **Smooth and stable** (v0.7.0): screen levels, scenes and LED colours fade (2 s by default, adjustable, emergency stays instant); nothing changes on hover, only on click; when Windows or the driver resets the screen's gamma (unlock, screen back on, wake, full-screen games), Control puts the wanted state back. Every screen and LED change is written with its cause to `%APPDATA%\Control\journal.log`.
 
 **Your look** (v0.8.0): font, text size up to 130 %, compact or airy density, corners, a Night profile that can follow Control's screen level, and themes shared across your apps (Settings → Appearance, Ctrl+K). Control publishes its screen level (`jour` / `soir` / `nuit`) in `%LOCALAPPDATA%\Control\niveau-ecran.txt` for the other apps.
@@ -44,6 +46,17 @@ Control.exe --alimentation <name|retablir>   --veille-dans <min>   --veille-fin-
 Control.exe --anti-veille <min|non>
 Control.exe --etat --json
 ```
+
+`--etat --json` includes the connected devices' batteries, for example:
+
+```json
+"batteries": [
+  {"nom": "Studio Headphones", "type": "casque", "pourcentage": 80, "niveau": null, "releve": 1800000000, "ancienne": false},
+  {"nom": "Desk Speaker", "type": "enceinte", "pourcentage": null, "niveau": null, "releve": null, "ancienne": null}
+]
+```
+
+`releve` is when Control saw that value arrive (Unix seconds, `null` if unknown); `ancienne` is true when it is unknown or more than 6 hours old.
 
 The old executables `Penombre.exe`, `Mixeur.exe` and `Hud.exe` are kept as tiny relays at their old paths: Stream Deck buttons, the launcher and other apps keep calling them with the same arguments, and the relay passes them to Control.
 

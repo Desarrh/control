@@ -7,7 +7,7 @@
 //! - Tout le reste passe par l'instance unique : si le Centre ne tourne pas, il démarre caché.
 
 use crate::app::{App, Onglet};
-use crate::{ecran, son};
+use crate::{batteries, ecran, son};
 use socle::tr;
 
 pub const AIDE: &str = "Control.exe --scene <jeu|film|dodo|travail|ia>   (deuxième appel : fin de la scène)
@@ -101,6 +101,7 @@ fn etat(de: Option<&str>, test: bool) -> String {
                 "centre": centre,
                 "ecran": serde_json::from_str::<serde_json::Value>(&ecran).unwrap_or_default(),
                 "son": son(),
+                "batteries": batteries::etat_json(test),
             })
             .to_string()
         }

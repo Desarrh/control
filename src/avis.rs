@@ -8,6 +8,8 @@ pub enum Genre {
     Info,
     Ok,
     Erreur,
+    /// que l'utilisateur n'a pas demandé (batterie faible) : reste affiché plus longtemps
+    Alerte,
 }
 
 static FILE: Mutex<Vec<(Genre, String)>> = Mutex::new(Vec::new());
@@ -26,6 +28,9 @@ pub fn ok(s: impl Into<String>) {
 }
 pub fn erreur(s: impl Into<String>) {
     pousser(Genre::Erreur, s.into());
+}
+pub fn alerte(s: impl Into<String>) {
+    pousser(Genre::Alerte, s.into());
 }
 
 pub fn prendre() -> Vec<(Genre, String)> {

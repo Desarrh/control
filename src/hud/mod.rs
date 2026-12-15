@@ -55,6 +55,12 @@ impl Module {
         overlay::visible()
     }
 
+    /// Un jeu est-il au premier plan (mêmes règles que l'affichage automatique) ? Relit la
+    /// bibliothèque : à n'appeler que rarement.
+    pub fn en_jeu(&self) -> bool {
+        overlay::en_jeu(&self.r)
+    }
+
     pub fn resume(&self) -> String {
         let base = match overlay::mode() {
             2 => return tr!("HUD masqué").to_string(),

@@ -34,6 +34,8 @@ pub enum Event {
     Systeme(Systeme),
     /// LED : nouvel état du fil OpenRGB
     Led,
+    /// une lecture des batteries est arrivée
+    Batteries,
     /// session verrouillée (vrai) ou déverrouillée
     Session(bool),
     /// clic sur le rappel du soir : 0 = « Encore 10 min », 1 = rituel
@@ -87,6 +89,7 @@ static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
 static HWND_TOAST: AtomicIsize = AtomicIsize::new(0);
 static TIP: Mutex<String> = Mutex::new(String::new());
 static TOAST: Mutex<String> = Mutex::new(String::new());
+static TOAST_MS: AtomicU32 = AtomicU32::new(1400);
 static MENU: Mutex<Vec<Item>> = Mutex::new(Vec::new());
 static RACCOURCIS: Mutex<Vec<Touche>> = Mutex::new(Vec::new());
 /// indice du raccourci d'urgence (usize::MAX : aucun)
@@ -410,7 +413,7 @@ fn toast_montrer() {
         let m = 12 * k / 96;
         SetWindowPos(h, HWND_TOPMOST, r - pw - m, b - ph - m, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(h, std::ptr::null(), 1);
-        SetTimer(h, 1, 1400, None);
+        SetTimer(h, 1, TOAST_MS.load(Ordering::Relaxed), None);
     }
 }
 
@@ -510,6 +513,16 @@ pub fn set_tip(text: &str) {
 
 /// Petit toast discret près de l'horloge (sans son, sans focus).
 pub fn toast(text: &str) {
+    toast_ms(text, 1400);
+}
+
+/// Le même, assez longtemps pour être lu quand personne ne l'attend.
+pub fn toast_long(text: &str) {
+    toast_ms(text, 6000);
+}
+
+fn toast_ms(text: &str, ms: u32) {
+    TOAST_MS.store(ms, Ordering::Relaxed);
     if let Ok(mut t) = TOAST.lock() {
         *t = text.to_string();
     }
@@ -659,6 +672,16 @@ pub fn premier_plan_actuel() -> Option<(u32, String, isize)> {
         GetWindowThreadProcessId(h, &mut pid);
         Some((pid, exe_of(pid)?, h as isize))
     }
+}
+
+/// Pas le moment d'afficher quoi que ce soit : plein écran, présentation, session verrouillée,
+/// heures calmes (avis de Windows), ou fenêtre du premier plan qui couvre son écran.
+pub fn occupe() -> bool {
+    let mut s = 0;
+    // SAFETY : valeur de sortie locale
+    let libre = unsafe { SHQueryUserNotificationState(&mut s) } != 0 || s == QUNS_ACCEPTS_NOTIFICATIONS;
+    // le Bureau couvre aussi l'écran : ce n'est pas du plein écran
+    !libre || premier_plan_actuel().is_some_and(|(_, exe, h)| cle(&exe) != "explorer" && plein_ecran(h))
 }
 
 /// Noir pur : Windows éteint l'écran, qui se rallume au moindre mouvement de souris.
