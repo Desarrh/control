@@ -682,6 +682,14 @@ pub fn occupe() -> bool {
     !libre || premier_plan_actuel().is_some_and(|(_, exe, h)| cle(&exe) != "explorer" && plein_ecran(h))
 }
 
+/// La pipette du socle (couleur prise à l'écran) est-elle au premier plan ?
+pub fn pipette_ouverte() -> bool {
+    let mut b = [0u16; 32];
+    // SAFETY : la taille passée est celle du tampon
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), b.as_mut_ptr(), b.len() as i32) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize]) == "SoclePipette"
+}
+
 /// Noir pur : Windows éteint l'écran, qui se rallume au moindre mouvement de souris.
 pub fn eteindre_ecran() {
     post(WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2);

@@ -88,8 +88,12 @@ struct Runner {
     app: Option<app::App>,
     next_repaint: Option<Instant>,
     start_hidden: bool,
+    /// relancé par une mise à jour : le panneau ne s'ouvre pas par-dessus un jeu
+    apres_maj: bool,
     /// fermée par perte du focus (le clic sur l'icône qui suit ne doit pas la rouvrir)
     cachee_a: Option<Instant>,
+    /// focus perdu, pas encore décidé : la pipette du socle prend le focus sans qu'on ait quitté
+    focus_perdu: Option<Instant>,
     frames: u32,
     /// images passées à attendre le fond avant une capture d'essai
     attente: u32,
@@ -102,6 +106,9 @@ struct Runner {
     #[cfg(feature = "capture")]
     echelle: f32,
 }
+
+/// Entre la perte du focus et la fermeture du panneau.
+const DELAI_FOCUS: Duration = Duration::from_millis(60);
 
 fn hwnd_of(w: &Window) -> isize {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -213,6 +220,7 @@ impl Runner {
     }
 
     fn hide(&mut self) {
+        self.focus_perdu = None;
         if let Some(g) = &self.gfx
             && !socle::testmode::enabled() {
                 g.window.set_visible(false);
@@ -311,6 +319,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         let renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
         let importes = stockage::importer();
         let mut a = app::App::new(&self.ctx, test);
+        a.hab.set_fenetre(hwnd_of(&window));
         #[cfg(feature = "capture")]
         if self.seq.is_some() {
             self.ctx.set_zoom_factor(dessin::ZOOM * self.echelle);
@@ -333,6 +342,16 @@ impl ApplicationHandler<UserEvent> for Runner {
         if let (true, Some(y)) = (test, std::env::var("CENTRE_DEFILER").ok().and_then(|y| y.parse().ok())) {
             a.defiler = Some(y);
         }
+        // captures de test : place de la fenêtre sur le bureau (`CENTRE_ORIGINE=x,y`, fond
+        // « Windows ») et bandeau de mise à jour (`CENTRE_MAJ=encours|echec`)
+        if test {
+            if let Some((x, y)) = std::env::var("CENTRE_ORIGINE").ok().and_then(|o| o.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))) {
+                a.hab.set_origine(Some((x, y)));
+            }
+            if let Ok(m) = std::env::var("CENTRE_MAJ") {
+                a.montrer_maj(&m);
+            }
+        }
         if !test {
             tray::autostart(a.r.demarrage_windows);
             if let Some((pid, exe, h)) = tray::premier_plan_actuel() {
@@ -347,7 +366,7 @@ impl ApplicationHandler<UserEvent> for Runner {
         if !rien {
             self.commande(args);
         }
-        if test || (rien && !self.start_hidden) {
+        if test || (rien && !self.start_hidden && !(self.apres_maj && tray::occupe())) {
             self.show();
         }
     }
@@ -363,9 +382,11 @@ impl ApplicationHandler<UserEvent> for Runner {
         match event {
             WindowEvent::CloseRequested => self.hide(),
             WindowEvent::Focused(false) if vis && !socle::testmode::enabled() => {
-                self.cachee_a = Some(Instant::now());
-                self.hide();
+                self.focus_perdu = Some(Instant::now());
             }
+            WindowEvent::Focused(true) => self.focus_perdu = None,
+            // fond « Windows » : il reste à sa place sur le bureau
+            WindowEvent::Moved(_) if self.app.as_ref().is_some_and(|a| a.hab.suit_le_bureau()) => gfx.window.request_redraw(),
             WindowEvent::RedrawRequested => self.paint(),
             _ => {
                 if resp.repaint {
@@ -459,6 +480,23 @@ impl ApplicationHandler<UserEvent> for Runner {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let mut next = self.next_repaint;
+        if let Some(t) = self.focus_perdu {
+            // la fenêtre qui prend la main est connue un instant plus tard
+            let attendre = match t.elapsed() {
+                d if d < DELAI_FOCUS => Some(DELAI_FOCUS - d),
+                _ => tray::pipette_ouverte().then_some(Duration::from_millis(200)),
+            };
+            match attendre {
+                Some(d) => next = Some(next.map_or(Instant::now() + d, |n| n.min(Instant::now() + d))),
+                None => {
+                    self.focus_perdu = None;
+                    if self.visible() {
+                        self.cachee_a = Some(Instant::now());
+                        self.hide();
+                    }
+                }
+            }
+        }
         if let Some(a) = self.app.as_mut() {
             if let Some(w) = a.tick() {
                 let t = Instant::now() + w;
@@ -471,6 +509,8 @@ impl ApplicationHandler<UserEvent> for Runner {
                 }
             }
         }
+        // nouvelle version lancée, panneau fermé ou non : se fermer tout de suite
+        self.after();
         if let Some(t) = self.next_repaint
             && t <= Instant::now() {
                 self.next_repaint = None;
@@ -537,9 +577,16 @@ fn relancer_detache(args: &[String]) {
 }
 
 fn main() {
+    // relance par une mise à jour ou un retour arrière : ce n'est pas une commande pour Control
+    // (le socle relit ces drapeaux lui-même)
+    let apres_maj = socle::update::is_after_update();
+    let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != socle::update::RELAUNCH_FLAG && a != socle::update::ROLLBACK_FLAG).collect();
+    if !cli::est_commande(&cli::origine(&args).1) {
+        // avant toute attente : l'ancienne version ne se ferme que quand celle-ci dit qu'elle tourne
+        socle::update::rollback_on_panic();
+    }
     stockage::init();
     socle::crash::install(stockage::app(), env!("CARGO_PKG_VERSION"));
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
     let test = socle::testmode::enabled();
     // relancé par une commande : attendre que la commande ait quitté (elle tenait le mutex)
     let detache = args.iter().position(|a| a == "--detache");
@@ -574,7 +621,6 @@ fn main() {
             ecran::ecran::urgence(); // même si l'instance principale est bloquée
         }
     }
-    socle::update::rollback_on_panic();
     if socle::update::startup() == socle::update::Startup::RolledBack {
         return;
     }
@@ -630,7 +676,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, next_repaint: None, start_hidden, cachee_a: None, frames: 0, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
+    let mut runner = Runner { ctx, gfx: None, app: None, next_repaint: None, start_hidden, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
     let _ = event_loop.run_app(&mut runner);
 }
 

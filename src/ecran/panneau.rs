@@ -492,6 +492,12 @@ impl Module {
         }
     }
 
+    /// Sortie immédiate demandée (mise à jour) : pas de fondu à la fermeture, réglage inchangé.
+    pub fn sans_fondu(&mut self) {
+        self.flush();
+        self.r.fondu_ms = 0;
+    }
+
     /// Fin propre : écran remis à la normale, en fondu.
     pub fn quitter(&mut self) {
         self.flush();

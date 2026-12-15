@@ -133,6 +133,14 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Socle v0.6.1 (v0.13.0)
+
+- **Fond « Windows »** : `hab.set_fenetre`, redessiné sur `Moved`. L'heure de l'accueil, seul texte posé sur le fond, a une zone de verre avec ce fond seulement ; les fonds Uni et Spotlight sont identiques au pixel près à la v0.12.0.
+- **Pipette** : elle prend le focus. Le panneau, qui se ferme à la perte du focus, attend 60 ms puis regarde la fenêtre du premier plan : la pipette (`SoclePipette`) ne le ferme pas.
+- **Mise à jour** : `update::Installation` sur son fil, bandeau en bas de tous les onglets. Suivie aussi panneau fermé (`tick_maj`) : sortie dès que la nouvelle version tourne, sans fondu d'écran (elle n'attend l'instance unique que 3 s) ; échec annoncé une fois près de l'horloge. `--apres-maj` et `--retour-maj` ne sont plus pris pour des commandes ; après une mise à jour, le panneau ne s'ouvre pas par-dessus un jeu ou un plein écran.
+- **Mesures** (mode test, avant → après) : fond Uni 31,7 → 31,8 Mo de RAM privée ; fond Windows 34,8 → 39,9 Mo. Au repos 0 à 16 ms de processeur en 15 s, inchangé.
+- **Essais** : `CENTRE_ORIGINE=x,y` (place sur le bureau), `CENTRE_MAJ=encours|echec` (bandeau).
+
 ### Batteries (v0.12.0)
 
 - **Source** : `DEVPKEY {104EA319-6EE2-4701-BD47-8DDBF425BBE5}, 2` (un octet, en %), posée par les pilotes de Windows sur le nœud mains libres d'un casque classique ou sur le nœud BLE. Aucun accès radio ni GATT direct : rien n'est connecté ni réveillé. `Windows.Gaming.Input` n'est pas utilisé (il ne répond qu'à la fenêtre active) ; XInput donne 4 niveaux, jamais convertis en pourcentage.
@@ -156,6 +164,8 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | RGB Fusion (Gigabyte) | fermé le 10/12/2026 (laissé installé, `C:\Program Files (x86)\GIGABYTE\RGBFusion\`). Aucune entrée de démarrage n'a été trouvée à retirer (ni clé Run, ni tâche, ni service, ni raccourci de démarrage ; la tâche `\GCC` de GIGABYTE Control Center était alors désactivée ; constatée **réactivée** le 12/12/2026, déclencheur « ouverture de session », sans doute par GCC lui-même quand il a été lancé pour la capture USB du 11/12 : non modifiée, voir §8). **Pour le réactiver** : quitter le Centre ou choisir « Laisser OpenRGB » dans l'onglet LED, arrêter le service OpenRGB (`services.msc`), puis lancer `RGBFusion.exe` en administrateur ; pour qu'il démarre avec Windows, activer l'option de démarrage dans RGB Fusion (ou la tâche `\GCC` dans le Planificateur de tâches). Deux logiciels RGB ensemble se disputent le SMBus |
 
 ## 8. Limites connues
+
+- Mise à jour réelle de bout en bout, pipette réelle et suivi d'une vraie fenêtre déplacée : non vérifiés (règle §0).
 
 - Batteries : non vérifiées avec un appareil connecté (aucun ne l'était pendant l'essai réel) ; ni l'alerte réelle ni le rafraîchissement à la connexion n'ont été vus. Les souris et casques à récepteur USB propre n'exposent rien à Windows : absents de la liste.
 

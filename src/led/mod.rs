@@ -434,7 +434,7 @@ impl Module {
         }));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            sale |= egui::color_picker::color_edit_button_srgb(ui, &mut self.r.couleur).changed();
+            sale |= choisir(ui, pal, "tout", &mut self.r.couleur);
             if ui.button(tr!("Cette couleur partout")).clicked() {
                 normal = Some(Some(Effet::Couleur(self.r.couleur)));
             }
@@ -509,7 +509,7 @@ impl Module {
                         }
                     });
                     if let Some(Effet::Couleur(mut c)) = actuel
-                        && egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+                        && choisir(ui, pal, &a.cle, &mut c) {
                             choix = Some(Some(Effet::Couleur(c)));
                         }
                     if let Some(c) = choix {
@@ -540,7 +540,7 @@ impl Module {
                 ui.end_row();
             }
             ui.label(tr!("Rouge tamisé"));
-            sale |= egui::color_picker::color_edit_button_srgb(ui, &mut self.r.tamise).changed();
+            ui.horizontal(|ui| sale |= choisir(ui, pal, "tamise", &mut self.r.tamise));
             ui.end_row();
         });
         crate::dessin::section(ui, |_| ());
@@ -559,6 +559,15 @@ impl Module {
             self.sale = true;
         }
     }
+}
+
+/// Sélecteur de couleur du socle (pastille et pipette) pour une couleur des LED.
+fn choisir(ui: &mut egui::Ui, pal: &Colors, cle: &str, c: &mut [u8; 3]) -> bool {
+    let mut x = u32::from_be_bytes([0, c[0], c[1], c[2]]);
+    let change = socle::theme::selecteur::couleur(ui, pal, egui::Id::unique(("led.couleur", cle)), &mut x);
+    let [_, r, g, b] = x.to_be_bytes();
+    *c = [r, g, b];
+    change
 }
 
 fn genre(g: i32) -> &'static str {

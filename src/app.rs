@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use socle::icons::{self, Icon, Look};
 use socle::theme::{self, Habillage, ModeTheme, Palette as Colors, anim, identite};
 use socle::tr;
+use socle::update::Etat;
 use socle::ui::Command;
 use std::time::Duration;
 
@@ -148,6 +149,10 @@ pub struct App {
     palette: socle::ui::Palette,
     aide: bool,
     maj: Option<socle::update::Release>,
+    /// téléchargement et installation, sur leur propre fil
+    installation: socle::update::Installation,
+    /// échec déjà annoncé près de l'horloge (panneau fermé pendant l'installation)
+    echec_dit: bool,
     maj_rx: Option<std::sync::mpsc::Receiver<Option<socle::update::Release>>>,
     /// raccourcis globaux suspendus pendant la saisie d'un raccourci
     suspendus: bool,
@@ -245,6 +250,8 @@ impl App {
             palette: Default::default(),
             aide: false,
             maj: None,
+            installation: Default::default(),
+            echec_dit: false,
             maj_rx: None,
             visible: false,
             tip: String::new(),
@@ -639,6 +646,7 @@ impl App {
             t = t.map(|t| t.min(d));
         }
         self.tick_batteries();
+        self.tick_maj();
         self.maj_tray();
         self.noter_a_retablir();
         crate::journal::oublier();
@@ -714,6 +722,9 @@ impl App {
         self.flush();
         // en fondu, puis rétroéclairage d'origine remis tout de suite (le thread DDC ne survit
         // pas à la sortie)
+        if self.installation.etat() == Etat::Terminee {
+            self.ecran.sans_fondu();
+        }
         self.ecran.quitter();
         if !socle::testmode::enabled() {
             ecran::ecran::urgence();
@@ -1026,6 +1037,13 @@ impl App {
         }
         socle::ui::help_window(&ctx, &pal, &mut self.aide, &cmds);
         self.toasts.ui(ui, &pal);
+        // mise à jour : en bas, quel que soit l'onglet
+        if self.installation.etat() != Etat::Repos {
+            egui::Area::new(Id::unique("maj")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).show(&ctx, |ui| {
+                ui.set_width(560.0);
+                self.out.quit |= socle::ui::maj::bandeau(ui, &pal, &self.installation);
+            });
+        }
         if self.hab.modifie() {
             self.r.apparence = self.hab.apparence.clone();
             self.sale = true;
@@ -1116,20 +1134,50 @@ impl App {
                 }
             });
             if let Some(m) = self.maj.clone()
-                && ui.button(tr!(socle::i18n::txt::MAJ_DISPO, v = m.tag)).on_hover_text(tr!(socle::i18n::txt::MAJ_INFOBULLE)).clicked() {
-                    self.flush();
-                    match UPDATER.install(&m, &|_| {}).and_then(|exe| socle::update::relaunch(&exe)) {
-                        Ok(()) => self.out.quit = true,
-                        Err(e) => avis::erreur(tr!(socle::i18n::txt::MAJ_IMPOSSIBLE, e = e)),
-                    }
-                }
+                && self.installation.etat() == Etat::Repos
+                && ui.button(tr!(socle::i18n::txt::MAJ_DISPO, v = m.tag)).on_hover_text(tr!(socle::i18n::txt::MAJ_INFOBULLE)).clicked()
+            {
+                self.flush();
+                let ctx = ui.ctx().clone();
+                self.installation.lancer(&UPDATER, &m, move || ctx.request_repaint());
+            }
         });
+    }
+
+    /// Captures de test : bandeau de mise à jour dans un état donné.
+    pub fn montrer_maj(&mut self, etat: &str) {
+        use socle::update::{Erreur, Etape, Release};
+        let r = Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: "https://github.com/Desarrh/control/releases".into(), notes: String::new(), sha256: String::new() };
+        let e = if etat == "echec" { Etat::Echec(Erreur::Connexion) } else { Etat::EnCours { etape: Etape::Telechargement, part: 0.42 } };
+        self.installation.montrer(&UPDATER, &r, e);
+    }
+
+    /// Mise à jour en cours, panneau ouvert ou fermé : se fermer quand la nouvelle version tourne
+    /// (elle n'attend que 3 s), dire un échec que personne n'a vu.
+    fn tick_maj(&mut self) {
+        match self.installation.etat() {
+            Etat::Terminee => self.out.quit = true,
+            Etat::Echec(e) if !self.visible && !self.echec_dit => {
+                self.echec_dit = true;
+                avis::erreur(tr!(socle::i18n::txt::MAJ_IMPOSSIBLE, e = e));
+            }
+            Etat::Echec(_) => {}
+            _ => self.echec_dit = false,
+        }
     }
 
     /// L'heure en haut de l'accueil (maquette B). Une seule image par minute, et seulement
     /// panneau ouvert (les demandes d'image panneau fermé sont ignorées).
     fn horloge(&self, ui: &Ui, pos: egui::Pos2) {
         let (h, m, s, ms) = heure_locale();
+        if self.hab.suit_le_bureau() && self.hab.avec_image() {
+            let t = ui.painter().layout_no_wrap("00:00".into(), dessin::fd(26.0), self.pal.text).size();
+            let r = Rect::from_min_size(pos2(pos.x, pos.y - t.y / 2.0 - 4.0), t + vec2(28.0, 8.0));
+            dessin::verre(ui, &self.pal, r, dessin::coin(ui, 18.0).min(r.height() / 2.0));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{h:02}:{m:02}"), dessin::fd(26.0), self.pal.text);
+            ui.ctx().request_repaint_after(Duration::from_millis((60 - s as u64) * 1000 - ms as u64 + 20));
+            return;
+        }
         let c = if self.hab.avec_image() && self.hab.sombre() { Color32::WHITE } else { self.pal.text };
         ui.painter().text(pos, Align2::LEFT_CENTER, format!("{h:02}:{m:02}"), dessin::fd(26.0), c);
         ui.ctx().request_repaint_after(Duration::from_millis((60 - s as u64) * 1000 - ms as u64 + 20));
@@ -1802,6 +1850,24 @@ mod tests {
         let mut r = Reglages::default();
         assert!(!r.convertir_theme());
         assert_eq!(r.apparence.theme, None);
+    }
+
+    /// Nouvelle version lancée : Control se ferme même panneau fermé (elle n'attend que 3 s).
+    /// Un échec que personne n'a vu est dit une fois, pas à chaque passage.
+    #[test]
+    fn mise_a_jour_suivie_panneau_ferme() {
+        let mut a = app();
+        a.montrer_maj("echec");
+        a.visible = false;
+        a.tick_maj();
+        assert!(a.echec_dit && !a.out.quit);
+        a.montrer_maj("encours");
+        a.tick_maj();
+        assert!(!a.echec_dit && !a.out.quit);
+        let r = socle::update::Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: String::new(), notes: String::new(), sha256: String::new() };
+        a.installation.montrer(&UPDATER, &r, Etat::Terminee);
+        a.tick_maj();
+        assert!(a.out.quit);
     }
 
     #[test]
