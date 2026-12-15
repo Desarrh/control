@@ -133,11 +133,20 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Socle v0.7.0 (v0.14.0)
+
+- **Mise à jour** : `ui::maj::MiseAJour` (champ `App::maj`, réglage `maj`) : bloc en haut de l'onglet Réglages (l'Apparence y est aussi), pastille en bas de la colonne, bandeau en bas de tous les onglets, « Mettre à jour (vX.Y.Z) » dans le menu de l'icône (ouvre aussi le panneau). Panneau fermé, `tick_maj` appelle `debut` : la recherche quotidienne part quand même. `confirm_started` après la première image, ou au premier tour de boucle si le démarrage est caché ; `Centre.exe` à côté est alors remis au même contenu.
+- **Panneau fermé et egui** : egui n'appelle `request_repaint_callback` que pour la première demande d'image tant qu'aucune passe n'a lieu. `Runner::passe_vide` fait une passe vide (sans dessin) à chaque demande, sinon la fin d'une mise à jour serait vue jusqu'à 30 s plus tard, alors que la nouvelle version n'attend que 15 s.
+- **Copper** : `copper::ecouter` → même sortie que `--quitter` (écran en fondu, 5 s au plus ; les LED restent comme elles sont, voir « LED »). `Occupe` tenu tant que Control a changé le mode d'affichage (`affichage.change()`) : la résolution ne change pas en pleine partie. Les commandes courtes et les relais n'écoutent pas.
+- **Déplacement** : `hab.suivre`, moteur de rendu partagé (`Rc<RefCell<…>>`). L'heure de l'accueil garde sa zone de verre avec le fond « Windows », fixe ou non ; elle suit le curseur de teinte.
+- **Mesures** (mode test, fond « Windows » chargé) : 35,7 Mo de RAM privée, 0 ms de processeur en 15 s.
+- **Essais** : `CENTRE_BUREAU=<image>` (faux fond d'écran), `CENTRE_MAJ=dispo|copper|encours|echec`. Vraie mise à jour : `CENTRE_ESSAI_MAJ=<dossier vide>`, `cargo test vraie_mise_a_jour -- --ignored`.
+
 ### Socle v0.6.1 (v0.13.0)
 
 - **Fond « Windows »** : `hab.set_fenetre`, redessiné sur `Moved`. L'heure de l'accueil, seul texte posé sur le fond, a une zone de verre avec ce fond seulement ; les fonds Uni et Spotlight sont identiques au pixel près à la v0.12.0.
-- **Pipette** : elle prend le focus. Le panneau, qui se ferme à la perte du focus, attend 60 ms puis regarde la fenêtre du premier plan : la pipette (`SoclePipette`) ne le ferme pas.
-- **Mise à jour** : `update::Installation` sur son fil, bandeau en bas de tous les onglets. Suivie aussi panneau fermé (`tick_maj`) : sortie dès que la nouvelle version tourne, sans fondu d'écran (elle n'attend l'instance unique que 3 s) ; échec annoncé une fois près de l'horloge. `--apres-maj` et `--retour-maj` ne sont plus pris pour des commandes ; après une mise à jour, le panneau ne s'ouvre pas par-dessus un jeu ou un plein écran.
+- **Pipette** : elle prend le focus. Le panneau, qui se ferme à la perte du focus, attend 60 ms puis demande `theme::pipette::ouverte()` : la pipette ne le ferme pas.
+- **Mise à jour** : remplacée en v0.14.0. Après une mise à jour, le panneau ne s'ouvre pas par-dessus un jeu ou un plein écran.
 - **Mesures** (mode test, avant → après) : fond Uni 31,7 → 31,8 Mo de RAM privée ; fond Windows 34,8 → 39,9 Mo. Au repos 0 à 16 ms de processeur en 15 s, inchangé.
 - **Essais** : `CENTRE_ORIGINE=x,y` (place sur le bureau), `CENTRE_MAJ=encours|echec` (bandeau).
 

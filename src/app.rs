@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use socle::icons::{self, Icon, Look};
 use socle::theme::{self, Habillage, ModeTheme, Palette as Colors, anim, identite};
 use socle::tr;
-use socle::update::Etat;
+use socle::ui::maj::MiseAJour;
 use socle::ui::Command;
 use std::time::Duration;
 
@@ -85,15 +85,15 @@ pub struct Reglages {
     pub onglet: Onglet,
     pub raccourcis: Vec<(Act, String)>,
     pub demarrage_windows: bool,
-    /// dernière recherche de mise à jour (secondes Unix)
-    pub derniere_maj: u64,
+    /// recherche quotidienne des mises à jour
+    pub maj: socle::ui::maj::Reglages,
     /// fond d'image, verre, accent, animations (socle v0.2.0)
     pub apparence: socle::theme::Apparence,
 }
 
 impl Default for Reglages {
     fn default() -> Self {
-        Reglages { sombre: None, langue: String::new(), onglet: Onglet::Accueil, raccourcis: raccourcis::defauts(), demarrage_windows: true, derniere_maj: 0, apparence: Default::default() }
+        Reglages { sombre: None, langue: String::new(), onglet: Onglet::Accueil, raccourcis: raccourcis::defauts(), demarrage_windows: true, maj: Default::default(), apparence: Default::default() }
     }
 }
 
@@ -115,7 +115,7 @@ pub struct Out {
 }
 
 /// Identifiants du menu de l'icône.
-mod menu {
+pub mod menu {
     pub const OUVRIR: u32 = 1;
     pub const URGENCE: u32 = 2;
     pub const QUITTER: u32 = 3;
@@ -124,6 +124,8 @@ mod menu {
     pub const HUD: u32 = 6;
     pub const MINUTERIE: u32 = 7;
     pub const LED: u32 = 8;
+    /// traité par la boucle de fenêtre : ouvre aussi le panneau
+    pub const MAJ: u32 = 9;
     pub const NIVEAU: u32 = 100;
     pub const SCENE: u32 = 200;
 }
@@ -148,12 +150,11 @@ pub struct App {
     pub out: Out,
     palette: socle::ui::Palette,
     aide: bool,
-    maj: Option<socle::update::Release>,
-    /// téléchargement et installation, sur leur propre fil
-    installation: socle::update::Installation,
-    /// échec déjà annoncé près de l'horloge (panneau fermé pendant l'installation)
-    echec_dit: bool,
-    maj_rx: Option<std::sync::mpsc::Receiver<Option<socle::update::Release>>>,
+    /// recherche, installation et affichage des mises à jour (le même dans toutes les applis)
+    maj: MiseAJour,
+    /// tenu tant que Control a changé le mode d'affichage : Copper reporte sa mise à jour, la
+    /// résolution ne change pas en pleine partie
+    occupe: Option<socle::copper::Occupe>,
     /// raccourcis globaux suspendus pendant la saisie d'un raccourci
     suspendus: bool,
     /// saisie d'un raccourci à abandonner (panneau caché pendant la saisie)
@@ -226,6 +227,7 @@ impl App {
                 }
             }
         };
+        let maj = r.maj.clone();
         let rs: son::model::Reglages = socle::settings::load_from(&son::model::chemin());
         let mut a = App {
             ecran: ecran::Module::new(ecran_hw, re),
@@ -249,10 +251,8 @@ impl App {
             out: Out::default(),
             palette: Default::default(),
             aide: false,
-            maj: None,
-            installation: Default::default(),
-            echec_dit: false,
-            maj_rx: None,
+            maj: MiseAJour::new(UPDATER.clone(), maj),
+            occupe: None,
             visible: false,
             tip: String::new(),
             a_retablir: serde_json::Value::Null,
@@ -505,6 +505,9 @@ impl App {
         m.push(tray::Item::new(menu::LED, tr!("LED allumées")).coche(self.led.allumees()));
         m.push(tray::Item::sep());
         m.push(tray::Item::new(menu::URGENCE, tr!("Urgence : tout remettre à la normale")));
+        if let Some(r) = self.maj.disponible() {
+            m.push(tray::Item::new(menu::MAJ, tr!("Mettre à jour ({v})", v = r.tag)));
+        }
         m.push(tray::Item::new(menu::QUITTER, tr!("Quitter Control")));
         tray::set_menu(m);
         let mut tip = format!("Control — {} · {}", self.ecran.resume(), self.son.resume());
@@ -618,7 +621,7 @@ impl App {
         r
     }
 
-    pub fn tick(&mut self) -> Option<Duration> {
+    pub fn tick(&mut self, ctx: &egui::Context) -> Option<Duration> {
         let p = self.tick_presence();
         let mut t = [self.ecran.tick(), self.son.tick(), self.micro.tick(), self.affichage.tick(), self.energie.tick(), p].into_iter().flatten().min();
         if self.sale {
@@ -646,7 +649,7 @@ impl App {
             t = t.map(|t| t.min(d));
         }
         self.tick_batteries();
-        self.tick_maj();
+        self.tick_maj(ctx);
         self.maj_tray();
         self.noter_a_retablir();
         crate::journal::oublier();
@@ -689,16 +692,6 @@ impl App {
 
     pub fn on_show(&mut self) {
         self.son.on_show();
-        // au plus une recherche par 24 h (le Centre reste lancé des jours)
-        if socle::update::due(self.r.derniere_maj) && self.maj_rx.is_none() && !socle::testmode::enabled() {
-            self.r.derniere_maj = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            self.sale = true;
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.maj_rx = Some(rx);
-            std::thread::spawn(move || {
-                let _ = tx.send(UPDATER.check().ok().flatten());
-            });
-        }
     }
 
     pub fn on_hide(&mut self) {
@@ -720,11 +713,8 @@ impl App {
         self.micro.urgence();
         self.presence.ecrire(true);
         self.flush();
-        // en fondu, puis rétroéclairage d'origine remis tout de suite (le thread DDC ne survit
-        // pas à la sortie)
-        if self.installation.etat() == Etat::Terminee {
-            self.ecran.sans_fondu();
-        }
+        // en fondu (5 s au plus : la version suivante et Copper en attendent 15), puis
+        // rétroéclairage d'origine remis tout de suite (le thread DDC ne survit pas à la sortie)
         self.ecran.quitter();
         if !socle::testmode::enabled() {
             ecran::ecran::urgence();
@@ -958,10 +948,7 @@ impl App {
         self.pal = *self.hab.palette();
         let e = dessin::Etat { image: self.hab.avec_image(), sombre: self.hab.sombre(), pal: Some(self.pal), arrondi: self.hab.arrondi() as f32, densite: self.hab.densite(), texte: self.hab.apparence.taille_texte };
         dessin::style(&ctx, e);
-        if let Some(r) = self.maj_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.maj = r;
-            self.maj_rx = None;
-        }
+        self.debut_maj(&ctx);
         for (g, t) in avis::prendre() {
             match g {
                 avis::Genre::Info | avis::Genre::Alerte => self.toasts.info(t),
@@ -1038,12 +1025,10 @@ impl App {
         socle::ui::help_window(&ctx, &pal, &mut self.aide, &cmds);
         self.toasts.ui(ui, &pal);
         // mise à jour : en bas, quel que soit l'onglet
-        if self.installation.etat() != Etat::Repos {
-            egui::Area::new(Id::unique("maj")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).show(&ctx, |ui| {
-                ui.set_width(560.0);
-                self.out.quit |= socle::ui::maj::bandeau(ui, &pal, &self.installation);
-            });
-        }
+        egui::Area::new(Id::unique("maj")).order(egui::Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0)).show(&ctx, |ui| {
+            ui.set_width(560.0);
+            self.maj.bandeau(ui, &pal);
+        });
         if self.hab.modifie() {
             self.r.apparence = self.hab.apparence.clone();
             self.sale = true;
@@ -1133,36 +1118,48 @@ impl App {
                     self.out.quit = true;
                 }
             });
-            if let Some(m) = self.maj.clone()
-                && self.installation.etat() == Etat::Repos
-                && ui.button(tr!(socle::i18n::txt::MAJ_DISPO, v = m.tag)).on_hover_text(tr!(socle::i18n::txt::MAJ_INFOBULLE)).clicked()
-            {
-                self.flush();
-                let ctx = ui.ctx().clone();
-                self.installation.lancer(&UPDATER, &m, move || ctx.request_repaint());
-            }
+            self.maj.pastille(ui, pal);
         });
     }
 
-    /// Captures de test : bandeau de mise à jour dans un état donné.
+    /// Captures de test : mise à jour dans un état donné (`dispo`, `copper`, `encours`, `echec`).
     pub fn montrer_maj(&mut self, etat: &str) {
-        use socle::update::{Erreur, Etape, Release};
+        use socle::update::{Erreur, Etape, Etat, Release};
         let r = Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: "https://github.com/Desarrh/control/releases".into(), notes: String::new(), sha256: String::new() };
-        let e = if etat == "echec" { Etat::Echec(Erreur::Connexion) } else { Etat::EnCours { etape: Etape::Telechargement, part: 0.42 } };
-        self.installation.montrer(&UPDATER, &r, e);
+        let e = match etat {
+            "echec" => Etat::Echec(Erreur::Connexion),
+            "encours" => Etat::EnCours { etape: Etape::Telechargement, part: 0.42 },
+            "terminee" => Etat::Terminee,
+            _ => Etat::Repos,
+        };
+        self.maj.montrer(Some(r), e, etat == "copper");
     }
 
-    /// Mise à jour en cours, panneau ouvert ou fermé : se fermer quand la nouvelle version tourne
-    /// (elle n'attend que 3 s), dire un échec que personne n'a vu.
-    fn tick_maj(&mut self) {
-        match self.installation.etat() {
-            Etat::Terminee => self.out.quit = true,
-            Etat::Echec(e) if !self.visible && !self.echec_dit => {
-                self.echec_dit = true;
-                avis::erreur(tr!(socle::i18n::txt::MAJ_IMPOSSIBLE, e = e));
-            }
-            Etat::Echec(_) => {}
-            _ => self.echec_dit = false,
+    /// Installe la version trouvée (menu de l'icône).
+    pub fn installer_maj(&mut self, ctx: &egui::Context) {
+        self.flush();
+        self.maj.installer(ctx);
+    }
+
+    /// Recherche quotidienne, réponse reçue, réglages à enregistrer.
+    fn debut_maj(&mut self, ctx: &egui::Context) {
+        if self.maj.debut(ctx) {
+            self.r.maj = self.maj.reglages.clone();
+            self.sale = true;
+        }
+    }
+
+    /// Panneau ouvert ou fermé : se fermer dès que la nouvelle version tourne (elle attend 15 s).
+    /// Fermé, c'est aussi ici que part la recherche quotidienne (Control reste lancé des jours).
+    fn tick_maj(&mut self, ctx: &egui::Context) {
+        if !self.visible {
+            self.debut_maj(ctx);
+        }
+        if self.maj.terminee() {
+            self.out.quit = true;
+        }
+        if self.affichage.change() != self.occupe.is_some() {
+            self.occupe = self.affichage.change().then(socle::copper::Occupe::nouveau);
         }
     }
 
@@ -1170,7 +1167,7 @@ impl App {
     /// panneau ouvert (les demandes d'image panneau fermé sont ignorées).
     fn horloge(&self, ui: &Ui, pos: egui::Pos2) {
         let (h, m, s, ms) = heure_locale();
-        if self.hab.suit_le_bureau() && self.hab.avec_image() {
+        if self.hab.fond_actif().source == theme::fond::Source::FondWindows && self.hab.avec_image() {
             let t = ui.painter().layout_no_wrap("00:00".into(), dessin::fd(26.0), self.pal.text).size();
             let r = Rect::from_min_size(pos2(pos.x, pos.y - t.y / 2.0 - 4.0), t + vec2(28.0, 8.0));
             dessin::verre(ui, &self.pal, r, dessin::coin(ui, 18.0).min(r.height() / 2.0));
@@ -1553,6 +1550,8 @@ impl App {
     }
 
     fn reglages(&mut self, ui: &mut Ui, pal: &Colors) {
+        // en haut des réglages ; l'Apparence est sur la même page
+        dessin::section(ui, |ui| self.maj.bloc(ui, pal));
         dessin::section(ui, |ui| {
             socle::ui::section_header(ui, pal, tr!("GÉNÉRAL"));
             ui.horizontal(|ui| {
@@ -1852,22 +1851,36 @@ mod tests {
         assert_eq!(r.apparence.theme, None);
     }
 
-    /// Nouvelle version lancée : Control se ferme même panneau fermé (elle n'attend que 3 s).
-    /// Un échec que personne n'a vu est dit une fois, pas à chaque passage.
+    /// Nouvelle version lancée : Control se ferme même panneau fermé. Avancement et échec
+    /// restent là, à retrouver à la réouverture.
     #[test]
     fn mise_a_jour_suivie_panneau_ferme() {
         let mut a = app();
-        a.montrer_maj("echec");
+        let ctx = egui::Context::default();
         a.visible = false;
-        a.tick_maj();
-        assert!(a.echec_dit && !a.out.quit);
-        a.montrer_maj("encours");
-        a.tick_maj();
-        assert!(!a.echec_dit && !a.out.quit);
-        let r = socle::update::Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: String::new(), notes: String::new(), sha256: String::new() };
-        a.installation.montrer(&UPDATER, &r, Etat::Terminee);
-        a.tick_maj();
+        for e in ["encours", "echec"] {
+            a.montrer_maj(e);
+            a.tick_maj(&ctx);
+            assert!(!a.out.quit && a.maj.disponible().is_some(), "{e}");
+        }
+        a.montrer_maj("terminee");
+        a.tick_maj(&ctx);
         assert!(a.out.quit);
+    }
+
+    /// Copper attend tant que Control a changé le mode d'affichage.
+    #[test]
+    fn copper_attend_le_mode_d_affichage() {
+        let mut a = app();
+        let ctx = egui::Context::default();
+        a.tick_maj(&ctx);
+        assert!(a.occupe.is_none());
+        a.affichage.appliquer("1920x1080@60").unwrap();
+        a.tick_maj(&ctx);
+        assert!(a.occupe.is_some());
+        a.affichage.retablir();
+        a.tick_maj(&ctx);
+        assert!(a.occupe.is_none());
     }
 
     #[test]
@@ -1928,7 +1941,7 @@ mod tests {
         a.basculer_scene(film);
         assert!(a.led.allumees(), "la scène prend la main");
         a.urgence();
-        a.tick();
+        a.tick(&egui::Context::default());
         assert_eq!(a.led.effectif().0, a.led.r.normal);
     }
 

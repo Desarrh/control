@@ -39,6 +39,7 @@ micro coupé = mic muted
 Afficher ou masquer le HUD = Show or hide the HUD
 Urgence : tout remettre à la normale = Panic: put everything back to normal
 Quitter Control = Quit Control
+Mettre à jour ({v}) = Update ({v})
 Tout est remis à la normale = Everything is back to normal
 
 # --- raccourcis ---
