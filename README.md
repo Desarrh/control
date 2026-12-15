@@ -21,6 +21,8 @@ Control replaces three earlier apps and keeps their commands working:
 
 **Batteries** (v0.12.0): the charge of connected Bluetooth devices (headset, mouse, keyboard, controller) on the Home tab, next to the clock, with details in the Power tab. Control only reads what Windows already knows: it never pairs, connects or wakes a device. Windows keeps the last value for months without dating it, so Control says when a value is old or of unknown age, and shows "not reported" for devices that say nothing. Xbox controllers may only give a rough level (low, medium, full). One quiet notice below 15 %, once per discharge, never while gaming or in full screen; it can be turned off.
 
+**Same theme everywhere** (v0.15.0): a theme applied to all apps or imported from a file now gives Control the same look as the app it came from: background, panels, corners, accent and font. It never changes the screen, the sound or the LEDs.
+
 **Updates in one place** (v0.14.0): the top of Settings shows the installed version, checks once a day (you can turn it off) and updates in one click; a small badge in the sidebar and an entry in the tray menu appear when a new version is out. The glass tint and blur sliders now go all the way to zero, and the Windows background can follow the desktop or stay fixed in the window.
 
 **Windows background, colors, updates** (v0.13.0): with the Windows background, the panel shows your real wallpaper exactly where it sits on the desktop, with readable frosted glass on top. LED colors use a new picker with a screen eyedropper. Updates download in the background with a progress banner; if one fails, the banner says why and offers to try again or download manually.

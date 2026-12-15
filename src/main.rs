@@ -84,10 +84,13 @@ enum UserEvent {
     Veille(son::veille::Signal),
     /// Copper demande la fermeture pour mettre Control à jour
     Copper,
+    /// la mise à jour avance (reprise dans `tick`, panneau ouvert ou fermé)
+    Maj,
 }
 
 struct Runner {
     ctx: egui::Context,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
     gfx: Option<Gfx>,
     app: Option<app::App>,
     next_repaint: Option<Instant>,
@@ -101,6 +104,8 @@ struct Runner {
     frames: u32,
     /// la version en cours a été dite bonne (`confirm_started`)
     confirmee: bool,
+    /// thème reçu panneau fermé : jusque-là, les images sont faites sans être montrées
+    preparer: Option<Instant>,
     /// images passées à attendre le fond avant une capture d'essai
     attente: u32,
     textures: Option<egui::TexturesDelta>,
@@ -115,6 +120,14 @@ struct Runner {
 
 /// Entre la perte du focus et la fermeture du panneau.
 const DELAI_FOCUS: Duration = Duration::from_millis(60);
+
+/// Cache la fenêtre à l'écran sans la fermer, le temps d'une image.
+fn voiler(hwnd: isize, oui: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let v = oui as i32;
+    // SAFETY : entier de 4 octets, comme annoncé ; une poignée nulle est refusée sans effet
+    unsafe { DwmSetWindowAttribute(hwnd as _, DWMWA_CLOAK as u32, (&raw const v).cast(), 4) };
+}
 
 fn hwnd_of(w: &Window) -> isize {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -170,8 +183,9 @@ impl Runner {
         // essais : `CENTRE_CAPTURE=fichier.png` avec le mode test → capture PrintWindow puis sortie
         // (`CENTRE_CAPTURE_FOND` : attendre d'abord le fond d'image, 5 s au plus)
         if socle::testmode::enabled()
+            && self.visible()
             && let Some(f) = std::env::var_os("CENTRE_CAPTURE") {
-                let attendre = std::env::var_os("CENTRE_CAPTURE_FOND").is_some() && self.app.as_ref().is_some_and(|a| !a.hab.fond_actif().source.est_uni() && a.hab.calques().is_none() && a.hab.erreur().is_none()) && self.attente < 1000;
+                let attendre = std::env::var_os("CENTRE_CAPTURE_FOND").is_some() && self.app.as_ref().is_some_and(|a| a.fond_attendu()) && self.attente < 1000;
                 if attendre {
                     self.attente += 1;
                     self.frames = 0;
@@ -192,14 +206,23 @@ impl Runner {
         self.after();
     }
 
-    /// Panneau fermé : passe egui vide. Sans elle, egui n'annonce plus que la première demande
-    /// d'image (les suivantes attendent une image qui ne vient pas) et la fin d'une mise à jour ne
-    /// réveillerait pas la boucle.
-    fn passe_vide(&mut self) {
-        let Some(gfx) = self.gfx.as_mut() else { return };
-        let raw = gfx.egui.take_egui_input(&gfx.window);
-        let out = self.ctx.run_ui(raw, |_| {});
-        self.textures.get_or_insert_default().append(out.textures_delta);
+    /// Panneau fermé, une image est demandée : passe egui sans dessin, qui reprend un thème partagé
+    /// entre-temps. S'il y en a un, son image de fond est préparée (quelques images jamais
+    /// montrées) pour être là dès l'ouverture. Sans aucune passe, egui n'annoncerait plus que la
+    /// première demande.
+    fn passe_cachee(&mut self) {
+        let (Some(gfx), Some(app)) = (self.gfx.as_mut(), self.app.as_mut()) else { return };
+        if self.preparer.is_none_or(|t| Instant::now() > t) {
+            let vu = app.hab.apparence.partage_vu;
+            let raw = gfx.egui.take_egui_input(&gfx.window);
+            let out = self.ctx.run_ui(raw, |ui| app.hab.debut(ui.ctx()));
+            self.textures.get_or_insert_default().append(out.textures_delta);
+            if app.hab.apparence.partage_vu == vu {
+                return;
+            }
+            self.preparer = Some(Instant::now() + Duration::from_secs(5));
+        }
+        self.paint();
     }
 
     fn after(&mut self) {
@@ -254,11 +277,26 @@ impl Runner {
             a.on_show();
         }
         self.placer();
-        if !socle::testmode::enabled() {
+        g.window.request_redraw();
+        // la première image se fait sous un voile de Windows (DWM) : on ne voit jamais celle
+        // d'avant la fermeture, qui peut avoir l'ancien thème
+        let test = socle::testmode::enabled();
+        let h = hwnd_of(&g.window);
+        voiler(h, true);
+        if !test {
             g.window.set_visible(true);
+        }
+        self.paint();
+        // première ouverture : le fond d'image arrive en général en moins de 0,4 s
+        let fin = Instant::now() + Duration::from_millis(400);
+        while self.app.as_ref().is_some_and(|a| a.fond_attendu()) && Instant::now() < fin {
+            std::thread::sleep(Duration::from_millis(10));
+            self.paint();
+        }
+        voiler(h, false);
+        if let (false, Some(g)) = (test, &self.gfx) {
             g.window.focus_window();
         }
-        g.window.request_redraw();
     }
 
     fn basculer(&mut self) {
@@ -340,6 +378,14 @@ impl ApplicationHandler<UserEvent> for Runner {
         }
         let importes = stockage::importer();
         let mut a = app::App::new(&self.ctx, test);
+        let p = self.proxy.clone();
+        a.reveiller_par(move || {
+            let _ = p.send_event(UserEvent::Maj);
+        });
+        // captures de test : thème importé (`CENTRE_IMPORTER=<fichier>`)
+        if let (true, Some(f)) = (test, std::env::var_os("CENTRE_IMPORTER")) {
+            println!("{:?}", a.hab.importer_theme(&self.ctx, f.as_ref()));
+        }
         a.hab.set_fenetre(hwnd_of(&window));
         let r = renderer.clone();
         a.hab.suivre(move |px, w, h| {
@@ -392,6 +438,19 @@ impl ApplicationHandler<UserEvent> for Runner {
         if !rien {
             self.commande(args);
         }
+        // essai : panneau dessiné, fermé, puis rouvert après N ms ; la capture est la première image
+        // de la réouverture (`CENTRE_FERMEE=<ms>`)
+        if let (true, Some(ms)) = (test, std::env::var("CENTRE_FERMEE").ok().and_then(|m| m.parse().ok())) {
+            self.paint();
+            self.hide();
+            self.frames = 8;
+            let p = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(ms));
+                let _ = p.send_event(UserEvent::Args(vec![]));
+            });
+            return;
+        }
         if test || (rien && !self.start_hidden && !(self.apres_maj && tray::occupe())) {
             self.show();
         }
@@ -413,6 +472,8 @@ impl ApplicationHandler<UserEvent> for Runner {
             WindowEvent::Focused(true) => self.focus_perdu = None,
             // fond « Windows » : il reste à sa place sur le bureau
             WindowEvent::Moved(_) if self.app.as_ref().is_some_and(|a| a.hab.suit_le_bureau()) => gfx.window.request_redraw(),
+            // (panneau fermé : voir `passe_cachee`)
+            WindowEvent::RedrawRequested if !vis => {}
             WindowEvent::RedrawRequested => self.paint(),
             _ => {
                 if resp.repaint {
@@ -429,11 +490,12 @@ impl ApplicationHandler<UserEvent> for Runner {
         }
         let Some(a) = self.app.as_mut() else { return };
         match ev {
-            UserEvent::Copper => {}
+            // `tick` suit, dans `about_to_wait`
+            UserEvent::Copper | UserEvent::Maj => {}
             UserEvent::RepaintAt(t) => {
                 if !a.visible {
                     if t <= Instant::now() {
-                        self.passe_vide();
+                        self.passe_cachee();
                     }
                 } else {
                     if t <= Instant::now() {
@@ -726,7 +788,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, gfx: None, app: None, next_repaint: None, start_hidden, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, confirmee: false, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
+    let mut runner = Runner { ctx, proxy, gfx: None, app: None, next_repaint: None, start_hidden, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, confirmee: false, preparer: None, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
     let _ = event_loop.run_app(&mut runner);
 }
 

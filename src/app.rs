@@ -10,6 +10,7 @@ use socle::icons::{self, Icon, Look};
 use socle::theme::{self, Habillage, ModeTheme, Palette as Colors, anim, identite};
 use socle::tr;
 use socle::ui::maj::MiseAJour;
+use socle::update::Etat;
 use socle::ui::Command;
 use std::time::Duration;
 
@@ -155,6 +156,8 @@ pub struct App {
     /// tenu tant que Control a changé le mode d'affichage : Copper reporte sa mise à jour, la
     /// résolution ne change pas en pleine partie
     occupe: Option<socle::copper::Occupe>,
+    /// échec de mise à jour déjà vu, ou annoncé près de l'horloge
+    echec_dit: bool,
     /// raccourcis globaux suspendus pendant la saisie d'un raccourci
     suspendus: bool,
     /// saisie d'un raccourci à abandonner (panneau caché pendant la saisie)
@@ -253,6 +256,7 @@ impl App {
             aide: false,
             maj: MiseAJour::new(UPDATER.clone(), maj),
             occupe: None,
+            echec_dit: false,
             visible: false,
             tip: String::new(),
             a_retablir: serde_json::Value::Null,
@@ -946,7 +950,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.hab.debut(&ctx);
         self.pal = *self.hab.palette();
-        let e = dessin::Etat { image: self.hab.avec_image(), sombre: self.hab.sombre(), pal: Some(self.pal), arrondi: self.hab.arrondi() as f32, densite: self.hab.densite(), texte: self.hab.apparence.taille_texte };
+        let e = dessin::Etat { image: self.hab.avec_image(), sombre: self.hab.sombre(), pal: Some(self.pal), arrondi: self.hab.arrondi() as f32, arrondi_choisi: self.hab.apparence.arrondi.is_some(), densite: self.hab.densite(), texte: self.hab.apparence.taille_texte };
         dessin::style(&ctx, e);
         self.debut_maj(&ctx);
         for (g, t) in avis::prendre() {
@@ -1124,7 +1128,7 @@ impl App {
 
     /// Captures de test : mise à jour dans un état donné (`dispo`, `copper`, `encours`, `echec`).
     pub fn montrer_maj(&mut self, etat: &str) {
-        use socle::update::{Erreur, Etape, Etat, Release};
+        use socle::update::{Erreur, Etape, Release};
         let r = Release { version: "9.9.9".into(), tag: "v9.9.9".into(), url: String::new(), page: "https://github.com/Desarrh/control/releases".into(), notes: String::new(), sha256: String::new() };
         let e = match etat {
             "echec" => Etat::Echec(Erreur::Connexion),
@@ -1149,14 +1153,32 @@ impl App {
         }
     }
 
-    /// Panneau ouvert ou fermé : se fermer dès que la nouvelle version tourne (elle attend 15 s).
+    /// Le fond d'image est encore en préparation.
+    pub fn fond_attendu(&self) -> bool {
+        !self.hab.fond_actif().source.est_uni() && self.hab.calques().is_none() && self.hab.erreur().is_none()
+    }
+
+    /// Ce qui réveille la boucle de fenêtre à chaque changement d'une mise à jour, panneau fermé.
+    pub fn reveiller_par(&mut self, f: impl Fn() + Send + Sync + 'static) {
+        self.maj.reveiller_par(f);
+    }
+
+    /// Panneau ouvert ou fermé : se fermer dès que la nouvelle version tourne, dire une fois près
+    /// de l'horloge un échec que personne n'a vu.
     /// Fermé, c'est aussi ici que part la recherche quotidienne (Control reste lancé des jours).
     fn tick_maj(&mut self, ctx: &egui::Context) {
         if !self.visible {
             self.debut_maj(ctx);
         }
-        if self.maj.terminee() {
-            self.out.quit = true;
+        match self.maj.etat() {
+            Etat::Terminee => self.out.quit = true,
+            Etat::Echec(e) => {
+                if !self.visible && !self.echec_dit {
+                    avis::erreur(tr!(socle::i18n::txt::MAJ_IMPOSSIBLE, e = e));
+                }
+                self.echec_dit = true;
+            }
+            _ => self.echec_dit = false,
         }
         if self.affichage.change() != self.occupe.is_some() {
             self.occupe = self.affichage.change().then(socle::copper::Occupe::nouveau);
@@ -1167,7 +1189,8 @@ impl App {
     /// panneau ouvert (les demandes d'image panneau fermé sont ignorées).
     fn horloge(&self, ui: &Ui, pos: egui::Pos2) {
         let (h, m, s, ms) = heure_locale();
-        if self.hab.fond_actif().source == theme::fond::Source::FondWindows && self.hab.avec_image() {
+        // directement sur Spotlight (image voilée, fond de départ) ; une zone de verre sur les autres
+        if self.hab.fond_actif().source != theme::fond::Source::Spotlight && self.hab.avec_image() {
             let t = ui.painter().layout_no_wrap("00:00".into(), dessin::fd(26.0), self.pal.text).size();
             let r = Rect::from_min_size(pos2(pos.x, pos.y - t.y / 2.0 - 4.0), t + vec2(28.0, 8.0));
             dessin::verre(ui, &self.pal, r, dessin::coin(ui, 18.0).min(r.height() / 2.0));
@@ -1175,8 +1198,7 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_millis((60 - s as u64) * 1000 - ms as u64 + 20));
             return;
         }
-        let c = if self.hab.avec_image() && self.hab.sombre() { Color32::WHITE } else { self.pal.text };
-        ui.painter().text(pos, Align2::LEFT_CENTER, format!("{h:02}:{m:02}"), dessin::fd(26.0), c);
+        ui.painter().text(pos, Align2::LEFT_CENTER, format!("{h:02}:{m:02}"), dessin::fd(26.0), self.pal.text);
         ui.ctx().request_repaint_after(Duration::from_millis((60 - s as u64) * 1000 - ms as u64 + 20));
     }
 
@@ -1275,7 +1297,7 @@ impl App {
         let (uw, uh) = ((z.width() - 5.0 * gap) / 6.0, (z.height() - 3.0 * gap) / 4.0);
         let cell = |c: f32, r: f32, wc: f32, hr: f32| Rect::from_min_size(pos2(z.left() + c * (uw + gap), z.top() + r * (uh + gap)), vec2(wc * uw + (wc - 1.0) * gap, hr * uh + (hr - 1.0) * gap));
         let (inv, sur_inv) = dessin::inverse(ui);
-        let rad = dessin::coin(ui, dessin::TUILE);
+        let rad = dessin::coin_tuile(ui);
         // fond d'un rond ou d'une ligne au repos, puis survolé : neutre, lisible dans les deux thèmes
         let neutre = |h: f32| p.text.gamma_multiply(0.09 + 0.07 * h);
 
@@ -1377,7 +1399,7 @@ impl App {
             let resp = ui.interact(r, Id::unique(("acc.bascule", i)), Sense::click());
             let h = anim::t(ui.ctx(), resp.id.with("h"), resp.hovered());
             let c = pos2(r.left() + 42.0, r.top() + 44.0);
-            let (fond, trait_) = if on { (couleur, Color32::WHITE) } else { (neutre(h), p.text) };
+            let (fond, trait_) = if on { (couleur, if couleur == p.accent { p.on_accent } else { Color32::WHITE }) } else { (neutre(h), p.text) };
             match ic {
                 Some(ic) => dessin::rond(ui, c, 22.0, fond, ic, 20.0, trait_),
                 None => {
@@ -1862,10 +1884,38 @@ mod tests {
             a.montrer_maj(e);
             a.tick_maj(&ctx);
             assert!(!a.out.quit && a.maj.disponible().is_some(), "{e}");
+            assert_eq!(a.echec_dit, e == "echec", "annoncé près de l'horloge");
         }
         a.montrer_maj("terminee");
         a.tick_maj(&ctx);
         assert!(a.out.quit);
+    }
+
+    /// Thème partagé par une autre appli : tout l'aspect est repris et enregistré, l'écran, le son
+    /// et les LED ne bougent pas (le profil Nuit voyage avec le thème).
+    #[test]
+    fn theme_recu_change_l_apparence_et_rien_d_autre() {
+        let mut a = app();
+        let d = crate::essai::dossier("app").join("SocleTheme");
+        let ctx = egui::Context::default();
+        a.hab.set_dossier_socle(d.clone());
+        a.hab.apparence.arrondi = Some(3);
+        a.hab.apparence.accent = theme::ModeAccent::Perso(0x00FF00);
+        // une autre appli (Files) envoie le sien, profil Nuit forcé compris
+        let mut envoi = theme::Apparence { theme: Some(ModeTheme::Sombre), arrondi: Some(12), police: Some("Arial".into()), accent: theme::ModeAccent::Perso(0x72C2CA), fond: Some(Default::default()), ..Default::default() };
+        envoi.nuit.mode = theme::ModeNuit::Nuit;
+        let mut files = Habillage::new(&egui::Context::default(), identite::EXPLORATEUR, envoi, true);
+        files.set_dossier_socle(d.clone());
+        files.partager_theme().unwrap();
+        let reste = |a: &mut App| (format!("{:?}", (a.ecran.resume(), a.ecran.position(), a.ecran.niveau_actuel(), a.ecran.niveau_de_fond(), a.ecran.scene.clone())), format!("{:?}{}", a.son.general(), a.son.resume()), (a.led.resume(), a.led.allumees(), a.led.scene.clone()), serde_json::to_string(&(&a.ecran.r, &a.son.moteur.reglages, &a.led.r)).unwrap(), a.micro.est_coupe(), a.affichage.actuel());
+        a.tick(&ctx);
+        let avant = reste(&mut a);
+        ctx.run_ui(Default::default(), |ui| a.frame(ui)).textures_delta.clear();
+        a.tick(&ctx);
+        assert_eq!(a.pal.accent, files.palette().accent, "dès la première image");
+        assert_eq!((a.hab.arrondi(), a.hab.nuit(), a.r.apparence.police.as_deref()), (12, true, Some("Arial")));
+        assert_eq!(a.r.apparence, a.hab.apparence, "enregistré en entier");
+        assert_eq!(reste(&mut a), avant);
     }
 
     /// Copper attend tant que Control a changé le mode d'affichage.

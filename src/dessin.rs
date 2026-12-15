@@ -26,6 +26,8 @@ pub struct Etat {
     pub pal: Option<Palette>,
     /// rayon des panneaux choisi (`hab.arrondi()`, 20 par défaut)
     pub arrondi: f32,
+    /// rayon choisi ou reçu avec un thème (et pas celui de départ de Control)
+    pub arrondi_choisi: bool,
     /// densité choisie (`hab.densite()` : 0,8 / 1 / 1,25)
     pub densite: f32,
     /// taille du texte choisie (`apparence.taille_texte` : 0,85 à 1,3)
@@ -45,6 +47,13 @@ fn etat(ctx: &egui::Context) -> Etat {
 pub fn coin(ui: &Ui, base: f32) -> f32 {
     let e = etat(ui.ctx());
     if e.pal.is_none() { base } else { base * e.arrondi / ARRONDI }
+}
+
+/// Rayon des tuiles de l'accueil : [`TUILE`] au départ, celui des panneaux dès qu'il est choisi ou
+/// reçu avec un thème (mêmes coins dans toutes les applis).
+pub fn coin_tuile(ui: &Ui) -> f32 {
+    let e = etat(ui.ctx());
+    if e.arrondi_choisi { e.arrondi } else { coin(ui, TUILE) }
 }
 
 /// Rayon d'un élément peint à la main, pour `CornerRadius`.
@@ -101,9 +110,10 @@ pub fn verre(ui: &Ui, p: &Palette, r: Rect, rayon: f32) {
     }
 }
 
-/// Élément choisi, en couleurs inversées : (fond, texte). Blanc sur sombre, encre sur clair.
+/// Élément choisi, en couleurs inversées : (fond, texte), tirées du thème.
 pub fn inverse(ui: &Ui) -> (Color32, Color32) {
-    if etat(ui.ctx()).sombre { (Color32::WHITE.gamma_multiply(0.92), theme::hex(0x101018)) } else { (theme::hex(0x1C2230), Color32::WHITE) }
+    let p = pal(ui);
+    (p.text, p.popup)
 }
 
 /// Texte sur une ligne, coupé par « … » au-delà de `largeur` ; `pos` = bord gauche, milieu.

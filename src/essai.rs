@@ -59,10 +59,10 @@ fn remplacer_cet_exe() {
 }
 
 /// Panneau fermé : sans passe egui, seule la première demande d'image arrive à la boucle (la fin
-/// d'une mise à jour serait vue jusqu'à 30 s plus tard) ; `Runner::passe_vide` les fait toutes
+/// d'une mise à jour serait vue jusqu'à 30 s plus tard) ; `Runner::passe_cachee` les fait toutes
 /// arriver, puis s'arrête d'elle-même.
 #[test]
-fn passe_vide_rearme_les_demandes_d_image() {
+fn passe_cachee_rearme_les_demandes_d_image() {
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     static N: AtomicU32 = AtomicU32::new(0);
     let ctx = egui::Context::default();

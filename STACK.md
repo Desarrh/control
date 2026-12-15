@@ -133,10 +133,18 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Socle v0.7.2 (v0.15.0) : même thème partout
+
+- **Thème reçu** (partagé ou importé) : il remplace toute l'apparence. Ce qui y échappait dans Control : arrondi des tuiles de l'accueil (26 au départ, `hab.arrondi()` dès qu'il est choisi ou reçu : `dessin::coin_tuile`), couleurs inversées (`dessin::inverse`, maintenant texte et `popup` du thème), heure de l'accueil et icône d'une bascule active (blanc fixe). L'heure a une zone de verre sur tous les fonds d'image sauf Spotlight. Restent fixes : arc-en-ciel des LED, rouge du micro coupé, et les petites fenêtres natives (HUD, voyant du micro, rappel du soir, messages près de l'horloge).
+- **Panneau fermé** : `Runner::passe_cachee` (passe egui sans dessin) reprend le thème partagé dès que le socle le signale, puis prépare le fond par quelques images jamais montrées (5 s au plus). À l'ouverture, la première image se fait sous un voile de DWM (`DWMWA_CLOAK`), et attend le fond d'image 0,4 s au plus.
+- **Écran, son, LED** : un thème reçu n'y touche pas, profil Nuit compris (test `theme_recu_change_l_apparence_et_rien_d_autre`).
+- **Mise à jour** : `maj.reveiller_par` réveille la boucle panneau fermé ; un échec que personne n'a vu est dit une fois près de l'horloge (`maj.etat()`).
+- **Essais** : `CENTRE_IMPORTER=<fichier>`, `CENTRE_FERMEE=<ms>` (panneau fermé puis rouvert, capture de la première image).
+
 ### Socle v0.7.0 (v0.14.0)
 
 - **Mise à jour** : `ui::maj::MiseAJour` (champ `App::maj`, réglage `maj`) : bloc en haut de l'onglet Réglages (l'Apparence y est aussi), pastille en bas de la colonne, bandeau en bas de tous les onglets, « Mettre à jour (vX.Y.Z) » dans le menu de l'icône (ouvre aussi le panneau). Panneau fermé, `tick_maj` appelle `debut` : la recherche quotidienne part quand même. `confirm_started` après la première image, ou au premier tour de boucle si le démarrage est caché ; `Centre.exe` à côté est alors remis au même contenu.
-- **Panneau fermé et egui** : egui n'appelle `request_repaint_callback` que pour la première demande d'image tant qu'aucune passe n'a lieu. `Runner::passe_vide` fait une passe vide (sans dessin) à chaque demande, sinon la fin d'une mise à jour serait vue jusqu'à 30 s plus tard, alors que la nouvelle version n'attend que 15 s.
+- **Panneau fermé et egui** : egui n'appelle `request_repaint_callback` que pour la première demande d'image tant qu'aucune passe n'a lieu, d'où `Runner::passe_cachee`.
 - **Copper** : `copper::ecouter` → même sortie que `--quitter` (écran en fondu, 5 s au plus ; les LED restent comme elles sont, voir « LED »). `Occupe` tenu tant que Control a changé le mode d'affichage (`affichage.change()`) : la résolution ne change pas en pleine partie. Les commandes courtes et les relais n'écoutent pas.
 - **Déplacement** : `hab.suivre`, moteur de rendu partagé (`Rc<RefCell<…>>`). L'heure de l'accueil garde sa zone de verre avec le fond « Windows », fixe ou non ; elle suit le curseur de teinte.
 - **Mesures** (mode test, fond « Windows » chargé) : 35,7 Mo de RAM privée, 0 ms de processeur en 15 s.
