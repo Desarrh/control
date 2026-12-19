@@ -35,6 +35,8 @@ pub struct Reglages {
     /// bascule automatique : sortie prioritaire (ex. casque) et sortie de repli (noms)
     pub prioritaire: String,
     pub repli: String,
+    /// sortie choisie pour quelques apps : clé de l'app → nom de la sortie
+    pub sorties_apps: BTreeMap<String, String>,
 }
 
 impl Default for Reglages {
@@ -47,6 +49,7 @@ impl Default for Reglages {
             sombre: None,
             prioritaire: String::new(),
             repli: String::new(),
+            sorties_apps: BTreeMap::new(),
         }
     }
 }
@@ -155,6 +158,25 @@ pub fn parse_regles(s: &str) -> Result<Vec<Regle>, String> {
 }
 
 
+/// Ce qui rend une session « déjà vue » : l'app, et chaque sortie où elle joue (Windows donne à
+/// chacune son propre volume).
+fn cles(s: &Session) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(s.app.clone()).chain(s.sur.iter().map(|d| format!("{}|{d}", s.app)))
+}
+
+/// Envoie une app vers la sortie de ce nom (None : celle par défaut). Sortie débranchée : rien ne
+/// change, elle sera reprise à son retour.
+pub fn envoyer(audio: &dyn Audio, sorties: &[Sortie], s: &Session, nom: Option<&str>) -> Result<(), String> {
+    let id = match nom {
+        None => None,
+        Some(n) => match choisir_sortie(sorties, n) {
+            Some(o) => Some(o.id.as_str()),
+            None => return Ok(()),
+        },
+    };
+    if s.sortie.as_deref() == id { Ok(()) } else { audio.set_sortie_app(&s.app, id) }
+}
+
 // ---------------------------------------------------------------------------------------------
 
 /// Profil appliqué automatiquement, avec les volumes à rétablir.
@@ -206,7 +228,7 @@ impl Moteur {
     /// Les apps déjà connues dont le volume a changé ailleurs (mixeur Windows) sont re-mémorisées.
     pub fn synchroniser(&mut self, audio: &dyn Audio, sessions: &[Session], vues: &mut Vec<String>) {
         for s in sessions {
-            let nouvelle = !vues.contains(&s.app);
+            let nouvelle = cles(s).any(|c| !vues.contains(&c));
             if let Some(v) = self.sous_profil(&s.app) {
                 if nouvelle && pct(s.volume) != v {
                     let _ = audio.set_volume(&s.app, v as f32 / 100.0);
@@ -227,7 +249,7 @@ impl Moteur {
                 self.memoriser(&s.app, s.volume);
             }
         }
-        *vues = sessions.iter().map(|s| s.app.clone()).collect();
+        *vues = sessions.iter().flat_map(cles).collect();
     }
 
     /// App au premier plan : déclenche un profil si son exe correspond. Renvoie le nom du profil.
@@ -311,7 +333,7 @@ mod tests {
 
     #[test]
     fn app_de_la_fenetre_au_premier_plan() {
-        let s = |app: &str, exe: &str, active| Session { app: app.into(), nom: app.into(), exe: Some(exe.into()), volume: 1.0, muet: false, active };
+        let s = |app: &str, exe: &str, active| Session { app: app.into(), nom: app.into(), exe: Some(exe.into()), volume: 1.0, active, ..Default::default() };
         let v = [s("chrome", r"C:\Program Files\Google\Chrome\chrome.exe", true), s("steamwebhelper", r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe", false), s("jeu", r"C:\Program Files (x86)\Steam\steamapps\jeu\jeu.exe", true)];
         let t = |exe: &str| trouver_exe(&v, exe).map(|s| s.app.as_str());
         assert_eq!(t(r"C:\Program Files\Google\Chrome\Chrome.exe"), Some("chrome"));
@@ -365,6 +387,23 @@ mod tests {
     }
 
     #[test]
+    fn volume_garde_sur_une_autre_sortie() {
+        let f = Faux::demo();
+        let mut m = Moteur::new(Reglages::default());
+        m.reglages.volumes.insert("opera".into(), 25);
+        let mut vues = vec![];
+        m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
+        // envoyée sur une autre sortie, l'app y ouvre une session à 100 % : le volume choisi revient
+        let i = f.0.lock().unwrap().sessions.iter().position(|s| s.app == "opera").unwrap();
+        {
+            let mut e = f.0.lock().unwrap();
+            (e.sessions[i].volume, e.sessions[i].sur) = (1.0, vec!["enceintes".into()]);
+        }
+        m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
+        assert_eq!((vol(&f, "opera"), m.reglages.volumes["opera"]), (25, 25));
+    }
+
+    #[test]
     fn nouvelle_session_pendant_un_profil() {
         let f = Faux::demo();
         let mut m = Moteur::new(Reglages::default());
@@ -373,7 +412,7 @@ mod tests {
         f.0.lock().unwrap().sessions.retain(|s| s.app != "opera");
         m.premier_plan(&f, "valorant", 5);
         // Opera ouvre une session après le début du jeu : volume du profil
-        f.0.lock().unwrap().sessions.push(Session { app: "opera".into(), nom: "Opera".into(), exe: None, volume: 0.7, muet: false, active: true });
+        f.0.lock().unwrap().sessions.push(Session { app: "opera".into(), nom: "Opera".into(), volume: 0.7, active: true, ..Default::default() });
         m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
         assert_eq!(vol(&f, "opera"), 10);
         m.reglages.volumes.insert("opera".into(), 55);

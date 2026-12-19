@@ -20,6 +20,8 @@ enum Action {
     GeneralMuet(bool),
     Volume(String, f32),
     Muet(String, bool),
+    /// sortie d'une app, par son nom (None : celle par défaut)
+    SortieApp(String, Option<String>),
     Bascule,
 }
 
@@ -38,6 +40,8 @@ pub struct Module {
     /// la sortie prioritaire était-elle branchée au dernier changement de périphérique ?
     prioritaire_la: bool,
     dernier_pid: u32,
+    /// sorties par app de la scène active : devant celles qui sont mémorisées
+    scene: Vec<(String, String)>,
 }
 
 fn arrondi_pct(v: f32) -> String {
@@ -76,6 +80,7 @@ impl Module {
             sale_depuis: None,
             prioritaire_la: false,
             dernier_pid: 0,
+            scene: vec![],
         };
         a.rafraichir();
         a.prioritaire_la = bascule_auto(&a.sorties, &a.moteur.reglages.prioritaire, "", false).1;
@@ -84,17 +89,57 @@ impl Module {
 
     /// Relit l'état audio et applique mémoire et profils aux nouvelles sessions.
     pub fn rafraichir(&mut self) {
+        self.sorties = self.audio.sorties().unwrap_or_default();
         match self.audio.sessions() {
             Ok(s) => {
+                for x in s.iter().filter(|x| !self.vues.contains(&x.app)) {
+                    if let Some(n) = self.sortie_voulue(&x.app)
+                        && let Err(e) = envoyer(&*self.audio, &self.sorties, x, Some(&n)) {
+                            avis::erreur(e);
+                        }
+                }
                 self.moteur.synchroniser(&*self.audio, &s, &mut self.vues);
                 // relire si on vient d'appliquer un volume mémorisé
                 self.sessions = self.audio.sessions().unwrap_or(s);
             }
             Err(e) => avis::erreur(tr!("Sessions audio : {e}", e = e)),
         }
-        self.sorties = self.audio.sorties().unwrap_or_default();
         self.general = self.audio.general().unwrap_or((0.0, false));
         self.dernier_lu = Instant::now();
+    }
+
+    /// Sortie voulue pour une app : celle de la scène, sinon celle qui est mémorisée.
+    fn sortie_voulue(&self, app: &str) -> Option<String> {
+        self.scene.iter().find(|(a, _)| a == app).map(|(_, s)| s.clone()).or_else(|| self.moteur.reglages.sorties_apps.get(app).cloned())
+    }
+
+    /// Sorties par app d'une scène (vide : fin de la scène). Rien n'est mémorisé.
+    pub fn sorties_scene(&mut self, v: Vec<(String, String)>) {
+        let avant = std::mem::replace(&mut self.scene, v);
+        self.rafraichir();
+        let touchees: Vec<String> = avant.iter().chain(&self.scene).map(|(a, _)| a.clone()).collect();
+        for s in self.sessions.iter().filter(|s| touchees.contains(&s.app)) {
+            if let Err(e) = envoyer(&*self.audio, &self.sorties, s, self.sortie_voulue(&s.app).as_deref()) {
+                avis::erreur(e);
+            }
+        }
+        self.rafraichir();
+    }
+
+    /// Apps connues, pour l'éditeur des scènes : celles qui ont du son, puis les mémorisées.
+    pub fn apps(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self.sessions.iter().filter(|s| s.app != "systeme").map(|s| (s.app.clone(), s.nom.clone())).collect();
+        for a in self.moteur.reglages.volumes.keys().filter(|a| *a != "systeme") {
+            if !v.iter().any(|(b, _)| a == b) {
+                v.push((a.clone(), a.clone()));
+            }
+        }
+        v
+    }
+
+    #[cfg(test)]
+    pub fn sortie_de(&self, app: &str) -> Option<String> {
+        self.sessions.iter().find(|s| s.app == app)?.sortie.clone()
     }
 
     /// Changement de périphérique : relire, puis bascule automatique éventuelle.
@@ -129,6 +174,10 @@ impl Module {
     /// Volume général réglé ailleurs que dans l'onglet (grand curseur de l'accueil).
     pub fn regler_general(&mut self, v: f32) {
         self.appliquer(Action::General(v));
+    }
+
+    pub fn general_muet(&mut self, muet: bool) {
+        self.appliquer(Action::GeneralMuet(muet));
     }
 
     pub fn on_show(&mut self) {
@@ -283,7 +332,7 @@ impl Module {
         }
         ui.add_space(8.0);
         let (g, gm) = self.general;
-        let r = ligne(ui, pal, lg, None, Icon::Volume, tr!("Général"), g, gm, self.cretes.0, &mut self.molette);
+        let r = ligne(ui, pal, lg, None, Icon::Volume, tr!("Général"), g, gm, self.cretes.0, &mut self.molette, None);
         if let Some(v) = r.0 {
             act.push(Action::General(v));
         }
@@ -302,7 +351,13 @@ impl Module {
             let crete = self.cretes.1.iter().find(|(a, _)| *a == s.app).map_or(0.0, |x| x.1);
             let ic = if s.app == "systeme" { Icon::Settings } else { Icon::Audio };
             let nom = if s.app == "systeme" { tr!("Sons système") } else { s.nom.as_str() };
-            let r = ligne(ui, pal, lg, tex.as_ref(), ic, nom, s.volume, s.muet, crete, &mut self.molette);
+            let mut sortie = s.sortie.as_ref().map(|id| self.sorties.iter().find(|o| o.id == *id).map_or(tr!("Débranchée"), |o| nom_court(&o.nom)).to_string());
+            let avant = sortie.clone();
+            let choix = (s.app != "systeme" && self.sorties.len() > 1).then_some((&mut sortie, &self.sorties[..]));
+            let r = ligne(ui, pal, lg, tex.as_ref(), ic, nom, s.volume, s.muet, crete, &mut self.molette, choix);
+            if sortie != avant {
+                act.push(Action::SortieApp(s.app.clone(), sortie));
+            }
             if let Some(v) = r.0 {
                 act.push(Action::Volume(s.app.clone(), v));
             }
@@ -355,6 +410,21 @@ impl Module {
                     s.muet = m;
                 }
             }),
+            Action::SortieApp(app, nom) => {
+                let r = match self.sessions.iter().find(|s| s.app == app) {
+                    Some(s) => envoyer(&*self.audio, &self.sorties, s, nom.as_deref()),
+                    None => Ok(()),
+                };
+                if r.is_ok() {
+                    match nom {
+                        Some(n) => drop(self.moteur.reglages.sorties_apps.insert(app, n)),
+                        None => drop(self.moteur.reglages.sorties_apps.remove(&app)),
+                    }
+                    self.moteur.sale = true;
+                    self.rafraichir();
+                }
+                r
+            }
             Action::Bascule => {
                 self.moteur.sale = true;
                 self.prioritaire_la = bascule_auto(&self.sorties, &self.moteur.reglages.prioritaire, "", false).1;
@@ -367,12 +437,15 @@ impl Module {
     }
 }
 
-/// Une ligne : icône, nom, curseur avec vumètre, pourcentage, sourdine.
+/// Largeur de la liste des sorties au bout d'une ligne.
+const L_SORTIE: f32 = 130.0;
+
+/// Une ligne : icône, nom, curseur avec vumètre, pourcentage, sourdine, sortie (à plusieurs).
 /// Renvoie (nouveau volume, clic sur sourdine). Molette sur la ligne = ±2 %.
 #[allow(clippy::too_many_arguments)]
-fn ligne(ui: &mut Ui, pal: &Colors, largeur: f32, tex: Option<&TextureHandle>, ic: Icon, nom: &str, vol: f32, muet: bool, crete: f32, accu: &mut f32) -> (Option<f32>, bool) {
+fn ligne(ui: &mut Ui, pal: &Colors, largeur: f32, tex: Option<&TextureHandle>, ic: Icon, nom: &str, vol: f32, muet: bool, crete: f32, accu: &mut f32, sortie: Option<(&mut Option<String>, &[Sortie])>) -> (Option<f32>, bool) {
     let mut out = (None, false);
-    let curseur = (largeur - 24.0 - 180.0 - 38.0 - 24.0 - 4.0 * 8.0).max(120.0);
+    let curseur = (largeur - 24.0 - 180.0 - 38.0 - 24.0 - 4.0 * 8.0 - if sortie.is_some() { L_SORTIE + 8.0 } else { 0.0 }).max(120.0);
     let r = ui.horizontal(|ui| {
         ui.set_height(crate::dessin::haut(ui, 34.0));
         let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
@@ -406,6 +479,15 @@ fn ligne(ui: &mut Ui, pal: &Colors, largeur: f32, tex: Option<&TextureHandle>, i
         let look = if muet { Look::active(pal) } else { Look::tool(pal) };
         if icons::button(ui, ic, 24.0, look, if muet { tr!("Rétablir le son") } else { tr!("Couper le son") }).clicked() {
             out.1 = true;
+        }
+        if let Some((v, sorties)) = sortie {
+            let texte = v.clone().unwrap_or_else(|| tr!("Par défaut").into());
+            egui::ComboBox::from_id_salt(("sortie-app", nom)).width(L_SORTIE).truncate().selected_text(egui::RichText::new(texte).size(12.5)).show_ui(ui, |ui| {
+                ui.selectable_value(v, None, tr!("Par défaut"));
+                for s in sorties {
+                    ui.selectable_value(v, Some(nom_court(&s.nom).to_string()), nom_court(&s.nom));
+                }
+            });
         }
     });
     // molette sur la ligne
@@ -449,6 +531,26 @@ mod tests {
         assert_eq!(m.premier_plan_volume(exe, Geste::Pas(0.05)), "Star Racer · 85 %", "monter, si");
         assert_eq!(m.moteur.reglages.volumes.get("valorant"), Some(&85), "mémorisé");
         assert_eq!(m.premier_plan_volume(r"C:\x\notepad.exe", Geste::Muet), "notepad : aucun son à régler");
+    }
+
+    #[test]
+    fn sortie_par_app_memorisee() {
+        crate::essai::dossier("son");
+        let mut m = Module::new(Box::new(crate::son::audio::Faux::demo()), Reglages::default());
+        m.appliquer(Action::SortieApp("opera".into(), Some("Speakers".into())));
+        assert_eq!(m.sortie_de("opera").as_deref(), Some("enceintes"));
+        // relancé : la sortie choisie est remise dès que l'app joue
+        let r = m.moteur.reglages.clone();
+        let mut m = Module::new(Box::new(crate::son::audio::Faux::demo()), r);
+        assert_eq!(m.sortie_de("opera").as_deref(), Some("enceintes"));
+        m.appliquer(Action::SortieApp("opera".into(), None));
+        assert_eq!((m.sortie_de("opera"), m.moteur.reglages.sorties_apps.len()), (None, 0));
+        // sortie débranchée : rien ne bouge, le choix reste
+        m.moteur.reglages.sorties_apps.insert("discord".into(), "Bluetooth".into());
+        m.vues.clear();
+        m.rafraichir();
+        assert_eq!(m.sortie_de("discord"), None);
+        assert_eq!(m.moteur.reglages.sorties_apps.len(), 1);
     }
 
     #[test]

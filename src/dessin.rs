@@ -219,6 +219,24 @@ pub fn curseur(ui: &mut Ui, v: &mut f32, plage: RangeInclusive<f32>, largeur: f3
     resp
 }
 
+/// Crans de molette tournés sur `r` (+ vers le haut) ; les fractions d'un pavé tactile s'ajoutent.
+pub fn crans(ui: &Ui, r: Rect, id: Id) -> f32 {
+    if !ui.rect_contains_pointer(r) {
+        return 0.0;
+    }
+    let d: f32 = ui.input(|i| i.events.iter().map(|e| match e {
+        egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta, .. } => delta.y,
+        egui::Event::MouseWheel { delta, .. } => delta.y / 50.0,
+        _ => 0.0,
+    }).sum());
+    if d == 0.0 {
+        return 0.0;
+    }
+    let total = ui.data(|m| m.get_temp::<f32>(id)).unwrap_or(0.0) + d;
+    ui.data_mut(|m| m.insert_temp(id, total.fract()));
+    total.trunc()
+}
+
 /// Pose l'état de l'image en cours pour les fonctions de dessin.
 pub fn style(ctx: &egui::Context, e: Etat) {
     ctx.data_mut(|d| d.insert_temp(id(), e));

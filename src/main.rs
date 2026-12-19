@@ -95,6 +95,8 @@ struct Runner {
     app: Option<app::App>,
     next_repaint: Option<Instant>,
     start_hidden: bool,
+    /// la fenêtre est le mini-panneau près de l'horloge (remise au grand format dès qu'elle se ferme)
+    mini: bool,
     /// relancé par une mise à jour : le panneau ne s'ouvre pas par-dessus un jeu
     apres_maj: bool,
     /// fermée par perte du focus (le clic sur l'icône qui suit ne doit pas la rouvrir)
@@ -129,6 +131,14 @@ fn voiler(hwnd: isize, oui: bool) {
     unsafe { DwmSetWindowAttribute(hwnd as _, DWMWA_CLOAK as u32, (&raw const v).cast(), 4) };
 }
 
+/// Coins arrondis de Windows 11 pour le mini-panneau (le grand garde ceux de Windows par défaut).
+fn arrondir(hwnd: isize, oui: bool) {
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_ROUND, DwmSetWindowAttribute};
+    let v = if oui { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
+    // SAFETY : entier de 4 octets, comme annoncé ; refusé sans effet avant Windows 11
+    unsafe { DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const v).cast(), 4) };
+}
+
 fn hwnd_of(w: &Window) -> isize {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match w.window_handle().map(|h| h.as_raw()) {
@@ -152,7 +162,8 @@ impl Runner {
         if let Some(s) = self.seq.as_mut() {
             s.entree(&mut raw, self.ctx.pixels_per_point(), app.hab.fond_actif().source.est_uni() || app.hab.calques().is_some() || app.hab.erreur().is_some());
         }
-        let out = self.ctx.run_ui(raw, |ui| app.frame(ui));
+        let mini = self.mini;
+        let out = self.ctx.run_ui(raw, |ui| if mini { app.mini(ui) } else { app.frame(ui) });
         gfx.egui.handle_platform_output(&gfx.window, out.platform_output);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         // textures pas encore envoyées (surface indisponible à l'image d'avant) : on les garde
@@ -167,7 +178,13 @@ impl Runner {
             return;
         };
         // fond d'image et verre (ou couleur unie), puis egui dessine par-dessus
-        app.hab.composer(&self.ctx, &mut buf, w.get() as usize, h.get() as usize);
+        if mini {
+            // couleur unie : rien à préparer, le mini-panneau s'ouvre d'un coup
+            let c = app.pal.popup;
+            buf.fill(u32::from_be_bytes([0, c.r(), c.g(), c.b()]));
+        } else {
+            app.hab.composer(&self.ctx, &mut buf, w.get() as usize, h.get() as usize);
+        }
         {
             let px: &mut [[u8; 4]] = bytemuck::cast_slice_mut(&mut buf[..]);
             let mut target = BufferMutRef::new(px, w.get() as usize, h.get() as usize);
@@ -234,13 +251,26 @@ impl Runner {
         if out.hide {
             self.hide();
         }
+        if out.grand {
+            self.hide();
+            self.show(false);
+        }
     }
 
-    /// Centré dans la zone de travail du moniteur principal, sans dépasser.
+    /// Centré dans la zone de travail du moniteur principal, sans dépasser ; le mini-panneau, en
+    /// bas à droite.
     fn placer(&self) {
         let Some(g) = &self.gfx else { return };
         let k = g.window.scale_factor();
         let (l, t, r, b) = tray::zone_travail();
+        if let (true, Some(a)) = (self.mini, &self.app) {
+            // au-dessus de l'horloge
+            let (w, h) = ((app::MINI * dessin::ZOOM) as f64, (a.mini_hauteur() * dessin::ZOOM) as f64);
+            let _ = g.window.request_inner_size(LogicalSize::new(w, h));
+            let m = (12.0 * k) as i32;
+            g.window.set_outer_position(PhysicalPosition::new(r - (w * k) as i32 - m, b - (h * k) as i32 - m));
+            return;
+        }
         let w = (app::LARGEUR as f64).min((r - l) as f64 / k - 40.0);
         let h = (app::HAUTEUR as f64).min((b - t) as f64 / k - 40.0);
         #[cfg(feature = "capture")]
@@ -268,14 +298,23 @@ impl Runner {
             a.visible = false;
             a.on_hide();
         }
+        // grand format de nouveau : son fond se prépare panneau fermé (`passe_cachee`)
+        if std::mem::take(&mut self.mini) {
+            self.placer();
+        }
     }
 
-    fn show(&mut self) {
+    fn show(&mut self, mini: bool) {
+        if self.visible() && self.mini != mini {
+            self.hide();
+        }
+        self.mini = mini;
         let Some(g) = &self.gfx else { return };
         if let Some(a) = self.app.as_mut() {
             a.visible = true;
             a.on_show();
         }
+        let debut = Instant::now();
         self.placer();
         g.window.request_redraw();
         // la première image se fait sous un voile de Windows (DWM) : on ne voit jamais celle
@@ -283,27 +322,32 @@ impl Runner {
         let test = socle::testmode::enabled();
         let h = hwnd_of(&g.window);
         voiler(h, true);
+        arrondir(h, mini);
         if !test {
             g.window.set_visible(true);
         }
         self.paint();
         // première ouverture : le fond d'image arrive en général en moins de 0,4 s
         let fin = Instant::now() + Duration::from_millis(400);
-        while self.app.as_ref().is_some_and(|a| a.fond_attendu()) && Instant::now() < fin {
+        while !mini && self.app.as_ref().is_some_and(|a| a.fond_attendu()) && Instant::now() < fin {
             std::thread::sleep(Duration::from_millis(10));
             self.paint();
         }
         voiler(h, false);
+        if test {
+            println!("ouverture {} ms", debut.elapsed().as_millis());
+        }
         if let (false, Some(g)) = (test, &self.gfx) {
             g.window.focus_window();
         }
     }
 
-    fn basculer(&mut self) {
-        if self.visible() {
+    /// Ouvre le panneau demandé, ou le ferme s'il est déjà là.
+    fn basculer(&mut self, mini: bool) {
+        if self.visible() && self.mini == mini {
             self.hide();
-        } else if self.cachee_a.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
-            self.show();
+        } else if self.visible() || self.cachee_a.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
+            self.show(mini);
         }
     }
 
@@ -338,7 +382,7 @@ impl Runner {
             avis::erreur(t.clone());
         }
         if !commande || (de.is_none() && reste.is_empty()) {
-            self.show();
+            self.show(false);
         } else {
             self.dire(t);
         }
@@ -452,7 +496,8 @@ impl ApplicationHandler<UserEvent> for Runner {
             return;
         }
         if test || (rien && !self.start_hidden && !(self.apres_maj && tray::occupe())) {
-            self.show();
+            // capture de test : le mini-panneau (`CENTRE_MINI=1`)
+            self.show(test && std::env::var_os("CENTRE_MINI").is_some());
         }
     }
 
@@ -508,13 +553,13 @@ impl ApplicationHandler<UserEvent> for Runner {
             UserEvent::Tray(e) => {
                 let t = match e {
                     tray::Event::Basculer => {
-                        self.basculer();
+                        self.basculer(true);
                         None
                     }
                     tray::Event::Molette(n) => Some(a.son.molette_icone(n)),
                     tray::Event::Raccourci(i) => {
                         if a.r.raccourcis.get(i).is_some_and(|(x, _)| *x == raccourcis::Act::Panneau) {
-                            self.basculer();
+                            self.basculer(false);
                             None
                         } else {
                             a.raccourci(i)
@@ -526,13 +571,13 @@ impl ApplicationHandler<UserEvent> for Runner {
                         None
                     }
                     tray::Event::Menu(1) => {
-                        self.show();
+                        self.show(false);
                         None
                     }
                     // l'avancement, puis un échec, se lisent dans le panneau
                     tray::Event::Menu(app::menu::MAJ) => {
                         a.installer_maj(&self.ctx);
-                        self.show();
+                        self.show(false);
                         None
                     }
                     tray::Event::Menu(c) => a.menu(c),
@@ -549,6 +594,10 @@ impl ApplicationHandler<UserEvent> for Runner {
                     tray::Event::Led => None,
                     // lecture des batteries arrivée (reprise dans `tick`)
                     tray::Event::Batteries => None,
+                    tray::Event::Ecrans => {
+                        a.ecran.ecrans_changes();
+                        None
+                    }
                     tray::Event::Session(v) => a.session(v),
                     tray::Event::Rappel(n) => a.rappel(n),
                 };
@@ -788,7 +837,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, app: None, next_repaint: None, start_hidden, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, confirmee: false, preparer: None, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
+    let mut runner = Runner { ctx, proxy, gfx: None, app: None, next_repaint: None, start_hidden, mini: false, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, confirmee: false, preparer: None, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
     let _ = event_loop.run_app(&mut runner);
 }
 

@@ -20,8 +20,10 @@ Control.exe --led <off|on|#RRGGBB|mode:<nom>>
 Control.exe --onglet <accueil|ecran|son|micro|jeu|affichage|energie|led|reglages>
 Control.exe --niveau <jour|soir|nuit|grotte|suivant|+5|-5|20>
 Control.exe --sortie suivante|<nom>   --volume <app|general> <0-100|+5|-5>   --muet <app|general>
+Control.exe --sortie-app <app> <sortie|defaut>
 Control.exe --volume premier-plan <0-100|+5|-5>   --muet premier-plan   (l'appli au premier plan)
 Control.exe --hdr <etat|basculer|activer|couper>   (etat : code 0 actif, 1 coupé, 2 aucun écran HDR)
+Control.exe --entree <hdmi1|dp1|usbc|retour> [écran]
 Control.exe --mode <2560x1440@144|retablir>
 Control.exe --alimentation <nom|retablir>   --veille-dans <minutes>   --veille-fin-video   --annuler-veille
 Control.exe --anti-veille <minutes|non>
@@ -188,7 +190,7 @@ pub fn executer(app: &mut App, args: &[String]) -> (i32, String) {
             None => (1, tr!("Commande d'écran invalide").into()),
         },
         _ => {
-            if let Some(r) = [app.affichage.cli(&args), app.energie.cli(&args), app.micro.cli(&args), app.hud.cli(&args), app.led.cli(&args)].into_iter().flatten().next() {
+            if let Some(r) = [app.ecran.cli(&args), app.affichage.cli(&args), app.energie.cli(&args), app.micro.cli(&args), app.hud.cli(&args), app.led.cli(&args)].into_iter().flatten().next() {
                 return match r {
                     Ok(t) => (0, t),
                     Err(e) => (1, e),

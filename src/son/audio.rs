@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 /// Une app qui a au moins une session audio (sessions regroupées par exe).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Session {
     /// clé stable : nom de l'exe sans `.exe`, en minuscules ; `systeme` pour les sons système
     pub app: String,
@@ -16,6 +16,10 @@ pub struct Session {
     pub muet: bool,
     /// au moins une session en lecture
     pub active: bool,
+    /// sortie choisie pour cette app (identifiant) ; None : celle par défaut
+    pub sortie: Option<String>,
+    /// sorties où elle a une session : son volume est réglé sur chacune
+    pub sur: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +39,8 @@ pub trait Audio {
     fn set_general_muet(&self, m: bool) -> Result<(), String>;
     fn sorties(&self) -> Result<Vec<Sortie>, String>;
     fn set_sortie(&self, id: &str) -> Result<(), String>;
+    /// Envoie une app vers une sortie (None : celle par défaut). Windows le garde en mémoire.
+    fn set_sortie_app(&self, app: &str, id: Option<&str>) -> Result<(), String>;
     /// crêtes (0..1) : général puis par app, d'après le dernier `sessions()`
     fn cretes(&self) -> (f32, Vec<(String, f32)>);
     /// la sortie par défaut a changé : oublier les objets en cache
@@ -64,7 +70,7 @@ pub struct Faux(pub Mutex<EtatFaux>);
 impl Faux {
     /// Jeu d'essai : deux sorties, quatre apps.
     pub fn demo() -> Self {
-        let s = |app: &str, nom: &str, v: f32, active: bool| Session { app: app.into(), nom: nom.into(), exe: None, volume: v, muet: false, active };
+        let s = |app: &str, nom: &str, v: f32, active: bool| Session { app: app.into(), nom: nom.into(), volume: v, active, ..Default::default() };
         Faux(Mutex::new(EtatFaux {
             sessions: vec![
                 s("discord", "Chat", 1.0, true),
@@ -135,6 +141,13 @@ impl Audio for Faux {
             for s in &mut e.sorties {
                 s.defaut = s.id == id;
             }
+            Ok(())
+        })
+    }
+    fn set_sortie_app(&self, app: &str, id: Option<&str>) -> Result<(), String> {
+        self.with(|e| {
+            let s = e.sessions.iter_mut().find(|s| s.app == app).ok_or_else(|| format!("app introuvable : {app}"))?;
+            s.sortie = id.map(String::from);
             Ok(())
         })
     }
@@ -236,6 +249,7 @@ pub mod wasapi {
 
     struct Ctl {
         app: String,
+        pid: u32,
         vol: ISimpleAudioVolume,
         meter: Option<IAudioMeterInformation>,
     }
@@ -246,13 +260,19 @@ pub mod wasapi {
         ctls: RefCell<Vec<Ctl>>,
         maitre: RefCell<Option<(IAudioEndpointVolume, Option<IAudioMeterInformation>)>>,
         noms: RefCell<HashMap<String, String>>,
+        /// sortie par app (None : cette version de Windows ne l'a pas)
+        par_app: std::cell::OnceCell<Option<IUnknown>>,
     }
 
     impl Wasapi {
         pub fn new() -> Result<Self, String> {
             com()?;
             let en = enumerator().map_err(|e| e.to_string())?;
-            Ok(Wasapi { en, ctls: RefCell::new(vec![]), maitre: RefCell::new(None), noms: RefCell::new(HashMap::new()) })
+            Ok(Wasapi { en, ctls: RefCell::new(vec![]), maitre: RefCell::new(None), noms: RefCell::new(HashMap::new()), par_app: Default::default() })
+        }
+
+        fn par_app(&self) -> Option<&IUnknown> {
+            self.par_app.get_or_init(par_app::ouvrir).as_ref()
         }
 
         fn device(&self) -> windows::core::Result<IMMDevice> {
@@ -305,15 +325,31 @@ pub mod wasapi {
         }
     }
 
+    #[cfg(test)]
+    impl Wasapi {
+        /// Réponse de Windows pour chaque app qui a du son (None : pas d'interface).
+        pub fn reponses(&self) -> Option<Vec<(String, windows::core::Result<String>)>> {
+            let p = self.par_app()?;
+            Some(self.ctls.borrow().iter().filter(|c| c.app != "systeme").map(|c| (c.app.clone(), par_app::demander(p, c.pid))).collect())
+        }
+    }
+
     impl Audio for Wasapi {
         fn sessions(&self) -> Result<Vec<Session>, String> {
             let run = || -> windows::core::Result<Vec<Session>> {
-                let mgr: IAudioSessionManager2 = unsafe { self.device()?.Activate(CLSCTX_ALL, None)? };
-                let list = unsafe { mgr.GetSessionEnumerator()? };
                 let mut out: Vec<Session> = vec![];
                 let mut ctls = vec![];
-                for i in 0..unsafe { list.GetCount()? } {
-                    let Ok(c) = (unsafe { list.GetSession(i) }) else { continue };
+                // toutes les sorties : une app peut être envoyée ailleurs que sur celle par défaut
+                let col = unsafe { self.en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
+                let mut toutes: Vec<(String, IAudioSessionControl)> = vec![];
+                for i in 0..unsafe { col.GetCount()? } {
+                    let Ok(d) = (unsafe { col.Item(i) }) else { continue };
+                    let id = unsafe { d.GetId() }.map(take).unwrap_or_default();
+                    let Ok(mgr) = (unsafe { d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else { continue };
+                    let Ok(list) = (unsafe { mgr.GetSessionEnumerator() }) else { continue };
+                    toutes.extend((0..unsafe { list.GetCount() }.unwrap_or(0)).filter_map(|i| Some((id.clone(), unsafe { list.GetSession(i) }.ok()?))));
+                }
+                for (sur, c) in toutes {
                     let Ok(c2) = c.cast::<IAudioSessionControl2>() else { continue };
                     let etat = unsafe { c2.GetState() }.unwrap_or(AudioSessionStateExpired);
                     if etat == AudioSessionStateExpired {
@@ -333,13 +369,22 @@ pub mod wasapi {
                     let active = etat == AudioSessionStateActive;
                     let affiche = unsafe { c2.GetDisplayName() }.map(take).unwrap_or_default();
                     match out.iter_mut().find(|s| s.app == app) {
-                        Some(s) => s.active |= active,
+                        Some(s) => {
+                            // le volume montré est celui de la session qui joue
+                            if active && !s.active {
+                                (s.volume, s.muet, s.active) = (v, m, true);
+                            }
+                            if !s.sur.contains(&sur) {
+                                s.sur.push(sur);
+                            }
+                        }
                         None => {
                             let nom = if systeme { "System sounds".to_string() } else { self.nom(&app, exe.as_deref(), &affiche) };
-                            out.push(Session { app: app.clone(), nom, exe, volume: v, muet: m, active });
+                            let sortie = if systeme { None } else { self.par_app().and_then(|p| par_app::lire(p, pid)) };
+                            out.push(Session { app: app.clone(), nom, exe, volume: v, muet: m, active, sortie, sur: vec![sur] });
                         }
                     }
-                    ctls.push(Ctl { app, vol, meter: c.cast().ok() });
+                    ctls.push(Ctl { app, pid, vol, meter: c.cast().ok() });
                 }
                 *self.ctls.borrow_mut() = ctls;
                 out.sort_by_key(|s| (s.app == "systeme", s.nom.to_lowercase()));
@@ -400,6 +445,22 @@ pub mod wasapi {
             Ok(())
         }
 
+        fn set_sortie_app(&self, app: &str, id: Option<&str>) -> Result<(), String> {
+            let Some(p) = self.par_app() else { return Err(socle::tr!("Cette version de Windows ne laisse pas choisir la sortie d'une appli").into()) };
+            if self.ctls.borrow().is_empty() {
+                self.sessions()?;
+            }
+            let mut pids: Vec<u32> = self.ctls.borrow().iter().filter(|c| c.app == app && c.pid != 0).map(|c| c.pid).collect();
+            pids.dedup();
+            if pids.is_empty() {
+                return Err(format!("app introuvable : {app}"));
+            }
+            for pid in pids {
+                par_app::ecrire(p, pid, id)?;
+            }
+            Ok(())
+        }
+
         fn cretes(&self) -> (f32, Vec<(String, f32)>) {
             let g = self.maitre.borrow().as_ref().and_then(|(_, m)| m.as_ref().and_then(|m| unsafe { m.GetPeakValue() }.ok())).unwrap_or(0.0);
             let mut out: Vec<(String, f32)> = vec![];
@@ -415,6 +476,77 @@ pub mod wasapi {
 
         fn oublier(&self) {
             self.vider();
+        }
+    }
+
+    /// Sortie d'une app, comme « Mélangeur de volume » des Paramètres : interface non documentée
+    /// `IAudioPolicyConfigFactory` (la même qu'EarTrumpet et SoundSwitch), isolée ici. Windows
+    /// garde le choix par exe. Absente ou changée : `None`, et l'appli le dit.
+    mod par_app {
+        use super::*;
+
+        /// Windows 10 21H2 et après, puis avant.
+        const IIDS: [GUID; 2] = [GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324), GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258)];
+        /// Forme attendue des identifiants : `\\?\SWD#MMDEVAPI#<id>#<interface de rendu>`.
+        const AVANT: &str = r"\\?\SWD#MMDEVAPI#";
+        const APRES: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+
+        #[link(name = "combase", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn RoGetActivationFactory(classe: *mut c_void, iid: *const GUID, f: *mut *mut c_void) -> HRESULT;
+        }
+
+        #[repr(C)]
+        struct Vtbl {
+            base: IUnknown_Vtbl,
+            // IInspectable, puis 19 méthodes sans rapport (volumes de groupe, sonnerie, conversation)
+            _avant: [usize; 22],
+            ecrire: unsafe extern "system" fn(*mut c_void, u32, EDataFlow, ERole, *mut c_void) -> HRESULT,
+            lire: unsafe extern "system" fn(*mut c_void, u32, EDataFlow, ERole, *mut *mut c_void) -> HRESULT,
+        }
+
+        /// La chaîne WinRT telle que l'attend l'interface (un pointeur), sans la donner.
+        fn brut(h: &HSTRING) -> *mut c_void {
+            // SAFETY : `HSTRING` est `repr(transparent)` sur ce pointeur
+            unsafe { std::mem::transmute_copy(h) }
+        }
+
+        pub fn ouvrir() -> Option<IUnknown> {
+            let classe = HSTRING::from("Windows.Media.Internal.AudioPolicyConfig");
+            IIDS.iter().find_map(|iid| {
+                let mut f = std::ptr::null_mut();
+                // SAFETY : Windows rend un objet de cette interface, compté pour nous, ou une erreur
+                unsafe { (RoGetActivationFactory(brut(&classe), iid, &mut f).is_ok() && !f.is_null()).then(|| IUnknown::from_raw(f)) }
+            })
+        }
+
+        fn vtbl(f: &IUnknown) -> &Vtbl {
+            // SAFETY : objet obtenu par l'un des deux IID, dont c'est la disposition
+            unsafe { &**(f.as_raw() as *const *const Vtbl) }
+        }
+
+        /// Réponse brute de Windows : vide si l'app suit la sortie par défaut.
+        pub fn demander(f: &IUnknown, pid: u32) -> windows::core::Result<String> {
+            let mut s = std::ptr::null_mut();
+            // SAFETY : `s` reçoit une chaîne WinRT qui nous appartient (nulle : vide)
+            let s: HSTRING = unsafe {
+                (vtbl(f).lire)(f.as_raw(), pid, eRender, eMultimedia, &mut s).ok()?;
+                std::mem::transmute(s)
+            };
+            Ok(s.to_string())
+        }
+
+        pub fn lire(f: &IUnknown, pid: u32) -> Option<String> {
+            Some(demander(f, pid).ok()?.strip_prefix(AVANT)?.strip_suffix(APRES)?.to_string())
+        }
+
+        pub fn ecrire(f: &IUnknown, pid: u32, id: Option<&str>) -> Result<(), String> {
+            let s = id.map_or_else(HSTRING::new, |id| HSTRING::from(format!("{AVANT}{id}{APRES}")));
+            for role in [eMultimedia, eConsole] {
+                // SAFETY : chaîne empruntée le temps de l'appel
+                unsafe { (vtbl(f).ecrire)(f.as_raw(), pid, eRender, role, brut(&s)) }.ok().map_err(|e| format!("sortie de l'appli refusée par Windows ({e})"))?;
+            }
+            Ok(())
         }
     }
 
@@ -475,6 +607,18 @@ mod tests {
         assert_eq!(apps.len(), s.len(), "une ligne par app");
         let (g, _) = w.general().expect("général");
         assert!((0.0..=1.0).contains(&g));
+    }
+
+    /// Sortie par app sur le vrai Windows, lecture seule : l'interface existe et répond.
+    #[test]
+    fn sortie_par_app_lecture() {
+        let w = super::wasapi::Wasapi::new().expect("COM");
+        w.sessions().expect("sessions");
+        // (absente d'une autre version de Windows : l'appli le dit, ce n'est pas un échec)
+        for (app, r) in w.reponses().unwrap_or_default() {
+            println!("{app} · {r:?}");
+            assert!(r.is_ok(), "{app}");
+        }
     }
 
     #[test]

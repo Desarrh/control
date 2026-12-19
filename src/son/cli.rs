@@ -12,7 +12,7 @@ Mixeur.exe --etat --json";
 
 /// Est-ce une commande sans fenêtre ?
 pub fn est_commande(args: &[String]) -> bool {
-    matches!(args.first().map(String::as_str), Some("--sortie" | "--volume" | "--muet" | "--profil" | "--etat" | "--aide-cli"))
+    matches!(args.first().map(String::as_str), Some("--sortie" | "--sortie-app" | "--volume" | "--muet" | "--profil" | "--etat" | "--aide-cli"))
 }
 
 /// Exécute la commande : (code de sortie, texte pour stdout ou stderr).
@@ -38,6 +38,25 @@ fn go(args: &[String], audio: &dyn Audio, chemin: &Path) -> Result<String, Strin
                 audio.set_sortie(&s.id)?;
             }
             Ok(s.nom.clone())
+        }
+        "--sortie-app" => {
+            let (q, o) = (arg(args, 1)?, args[2.min(args.len())..].join(" "));
+            let (sessions, sorties) = (audio.sessions()?, audio.sorties()?);
+            let s = trouver_app(&sessions, q).ok_or_else(|| format!("aucune app audio ne correspond à « {q} »"))?;
+            let mut r = charger();
+            let dit = if matches!(plier(&o).as_str(), "defaut" | "default") {
+                envoyer(audio, &sorties, s, None)?;
+                r.sorties_apps.remove(&s.app);
+                "sortie par défaut".to_string()
+            } else {
+                let o = choisir_sortie(&sorties, &o).filter(|_| !o.trim().is_empty()).ok_or_else(|| format!("sortie introuvable : {o}"))?;
+                let n = nom_court(&o.nom).to_string();
+                envoyer(audio, &sorties, s, Some(&n))?;
+                r.sorties_apps.insert(s.app.clone(), n.clone());
+                n
+            };
+            socle::settings::save_to(chemin, &r)?;
+            Ok(format!("{} → {dit}", s.nom))
         }
         "--volume" => {
             let (q, v) = (arg(args, 1)?, arg(args, 2)?);
@@ -127,6 +146,12 @@ mod tests {
         assert_eq!(run(&a("--sortie headset"), &f, &p).0, 0);
         assert!(f.sorties().unwrap()[0].defaut);
         assert_eq!(run(&a("--sortie hdmi"), &f, &p).0, 1);
+        assert_eq!(run(&a("--sortie-app discord speakers"), &f, &p), (0, "Chat → Speakers".into()));
+        assert_eq!(f.sessions().unwrap()[0].sortie.as_deref(), Some("enceintes"));
+        assert_eq!(socle::settings::load_from::<Reglages>(&p).sorties_apps.get("discord").map(String::as_str), Some("Speakers"));
+        assert_eq!(run(&a("--sortie-app discord defaut"), &f, &p).0, 0);
+        assert_eq!(f.sessions().unwrap()[0].sortie, None);
+        assert_eq!((run(&a("--sortie-app discord hdmi"), &f, &p).0, run(&a("--sortie-app discord"), &f, &p).0), (1, 1));
         assert_eq!(run(&a("--volume discord 50"), &f, &p), (0, "Chat 50 %".into()));
         assert_eq!(run(&a("--volume discord -5"), &f, &p), (0, "Chat 45 %".into()));
         let r: Reglages = socle::settings::load_from(&p);

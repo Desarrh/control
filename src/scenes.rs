@@ -3,6 +3,7 @@
 //! Ici : les données, leur édition, la coupure des notifications et l'appel à Vigie.
 //! L'application aux modules est dans `app.rs` (elle touche à tous).
 
+use crate::ecran::entree::Entree;
 use crate::ecran::model::Action;
 use serde::{Deserialize, Serialize};
 use socle::theme::Palette as Colors;
@@ -46,11 +47,17 @@ pub struct Scene {
     pub fin_video: bool,
     /// applis maison fermées poliment (liste du rituel du soir)
     pub fermer: bool,
+    /// HDR pendant la scène (None = ne rien changer)
+    pub hdr: Option<bool>,
+    /// entrée vidéo d'un écran
+    pub entree: Option<Entree>,
+    /// sortie audio de quelques applis : (appli, nom de la sortie)
+    pub sorties_apps: Vec<(String, String)>,
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: String::new(), nom: String::new(), ecran: Action::Garder, sortie: String::new(), notifications: false, hud: false, energie: String::new(), micro: false, minuterie: 0, vigie: false, led: String::new(), ecran_eteint: false, anti_veille: false, medias: false, hud_masque: false, priorites: false, fin_video: false, fermer: false }
+        Scene { id: String::new(), nom: String::new(), ecran: Action::Garder, sortie: String::new(), notifications: false, hud: false, energie: String::new(), micro: false, minuterie: 0, vigie: false, led: String::new(), ecran_eteint: false, anti_veille: false, medias: false, hud_masque: false, priorites: false, fin_video: false, fermer: false, hdr: None, entree: None, sorties_apps: vec![] }
     }
 }
 
@@ -110,6 +117,23 @@ pub struct Avant {
     pub medias: Vec<String>,
     pub hud_masque: bool,
     pub priorites: Vec<(u32, u32)>,
+    /// HDR de chaque écran
+    pub hdr: Vec<(String, bool)>,
+    /// écran dont l'entrée a changé
+    pub entree: Option<String>,
+    pub sorties_apps: bool,
+}
+
+/// Ce que l'éditeur propose.
+pub struct Choix {
+    pub niveaux: Vec<String>,
+    pub sorties: Vec<String>,
+    pub plans: Vec<String>,
+    pub entrees: Vec<(Entree, String)>,
+    /// (clé, nom affiché)
+    pub apps: Vec<(String, String)>,
+    /// un écran fait du HDR
+    pub hdr: bool,
 }
 
 pub struct Module {
@@ -152,8 +176,8 @@ impl Module {
             }
     }
 
-    /// Édition des scènes. `niveaux`, `sorties`, `plans` : choix proposés.
-    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, niveaux: &[String], sorties: &[String], plans: &[String]) {
+    /// Édition des scènes.
+    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &Choix) {
         let mut sale = false;
         for (i, s) in self.r.scenes.iter_mut().enumerate() {
             egui::CollapsingHeader::new(egui::RichText::new(tr!(&s.nom)).size(13.5)).id_salt(("scene", i)).show(ui, |ui| {
@@ -161,15 +185,22 @@ impl Module {
                     ui.label(egui::RichText::new(tr!("Écran")).color(pal.muted));
                     egui::ComboBox::from_id_salt(("sc-ecran", i)).width(220.0).selected_text(action_nom(&s.ecran)).show_ui(ui, |ui| {
                         let mut choix = vec![Action::Garder, Action::Couper, Action::Eclairer];
-                        choix.extend(niveaux.iter().map(|n| Action::Niveau(n.clone())));
-                        for c in choix {
-                            let n = action_nom(&c);
-                            sale |= ui.selectable_value(&mut s.ecran, c, n).changed();
+                        choix.extend(c.niveaux.iter().map(|n| Action::Niveau(n.clone())));
+                        for x in choix {
+                            let n = action_nom(&x);
+                            sale |= ui.selectable_value(&mut s.ecran, x, n).changed();
                         }
                     });
                     ui.end_row();
-                    sale |= choix_texte(ui, pal, tr!("Sortie audio"), egui::IdSalt::new(("sc-sortie", i)), &mut s.sortie, sorties);
-                    sale |= choix_texte(ui, pal, tr!("Alimentation"), egui::IdSalt::new(("sc-plan", i)), &mut s.energie, plans);
+                    if c.hdr || s.hdr.is_some() {
+                        sale |= choix_option(ui, pal, "HDR", egui::IdSalt::new(("sc-hdr", i)), &mut s.hdr, &[(true, tr!("HDR actif").into()), (false, tr!("HDR coupé").into())]);
+                    }
+                    if c.entrees.len() > 1 || s.entree.is_some() {
+                        sale |= choix_option(ui, pal, tr!("Entrée vidéo"), egui::IdSalt::new(("sc-entree", i)), &mut s.entree, &c.entrees);
+                    }
+                    sale |= choix_texte(ui, pal, tr!("Sortie audio"), egui::IdSalt::new(("sc-sortie", i)), &mut s.sortie, &c.sorties);
+                    sale |= sorties_apps(ui, pal, i, &mut s.sorties_apps, c);
+                    sale |= choix_texte(ui, pal, tr!("Alimentation"), egui::IdSalt::new(("sc-plan", i)), &mut s.energie, &c.plans);
                     ui.label(egui::RichText::new(tr!("Mise en veille")).color(pal.muted));
                     ui.horizontal(|ui| {
                         sale |= ui.add(egui::DragValue::new(&mut s.minuterie).range(0..=600).suffix(" min")).changed();
@@ -220,6 +251,65 @@ pub fn champ_led(ui: &mut egui::Ui, pal: &Colors, v: &mut String) -> bool {
         Err(e) => crate::avis::erreur(e),
     }
     true
+}
+
+/// Sorties par appli d'une scène : une ligne par appli, « + » en ajoute une.
+fn sorties_apps(ui: &mut egui::Ui, pal: &Colors, i: usize, v: &mut Vec<(String, String)>, c: &Choix) -> bool {
+    let mut change = false;
+    ui.label(egui::RichText::new(tr!("Sortie par appli")).color(pal.muted));
+    ui.vertical(|ui| {
+        let mut retirer = None;
+        for (k, (app, sortie)) in v.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                let nom = c.apps.iter().find(|(a, _)| a == app).map_or(app.as_str(), |(_, n)| n).to_string();
+                egui::ComboBox::from_id_salt(("sc-app", i, k)).width(150.0).selected_text(nom).show_ui(ui, |ui| {
+                    for (a, n) in &c.apps {
+                        change |= ui.selectable_value(app, a.clone(), n).changed();
+                    }
+                });
+                egui::ComboBox::from_id_salt(("sc-app-sortie", i, k)).width(150.0).selected_text(sortie.as_str()).show_ui(ui, |ui| {
+                    for s in &c.sorties {
+                        change |= ui.selectable_value(sortie, s.clone(), s).changed();
+                    }
+                });
+                if ui.button("×").on_hover_text(tr!("Retirer")).clicked() {
+                    retirer = Some(k);
+                }
+            });
+        }
+        if let Some(k) = retirer {
+            v.remove(k);
+            change = true;
+        }
+        // une appli pas encore choisie, et la première sortie
+        let libre = c.apps.iter().find(|(a, _)| !v.iter().any(|(b, _)| a == b));
+        if let (Some((a, _)), Some(s)) = (libre, c.sorties.first())
+            && ui.button(tr!("+ Appli")).clicked() {
+                v.push((a.clone(), s.clone()));
+                change = true;
+            }
+    });
+    ui.end_row();
+    change
+}
+
+/// Liste déroulante « ne rien changer » (None) + valeurs nommées. Renvoie vrai si changé.
+fn choix_option<T: Clone + PartialEq>(ui: &mut egui::Ui, pal: &Colors, label: &str, id: egui::IdSalt, v: &mut Option<T>, choix: &[(T, String)]) -> bool {
+    let mut change = false;
+    ui.label(egui::RichText::new(label).color(pal.muted));
+    let actuel = match v {
+        None => tr!("Ne rien changer").to_string(),
+        // écran débranché : le réglage est gardé
+        Some(x) => choix.iter().find(|(y, _)| y == x).map_or_else(|| tr!("Écran débranché").to_string(), |(_, n)| n.clone()),
+    };
+    egui::ComboBox::from_id_salt(id).width(220.0).selected_text(actuel).show_ui(ui, |ui| {
+        change |= ui.selectable_value(v, None, tr!("Ne rien changer")).changed();
+        for (x, n) in choix {
+            change |= ui.selectable_value(v, Some(x.clone()), n).changed();
+        }
+    });
+    ui.end_row();
+    change
 }
 
 /// Liste déroulante « ne rien changer » + choix. Renvoie vrai si changé.

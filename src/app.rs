@@ -18,6 +18,10 @@ pub static UPDATER: socle::update::Updater = socle::update::Updater { repo: "Des
 
 pub const LARGEUR: f32 = 1600.0;
 pub const HAUTEUR: f32 = 1000.0;
+/// Mini-panneau près de l'horloge, en points ; sa hauteur suit le nombre de sorties.
+pub const MINI: f32 = 340.0;
+/// Sorties montrées au plus (au-delà, le grand panneau).
+const MINI_SORTIES: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Onglet {
@@ -113,6 +117,8 @@ impl Reglages {
 pub struct Out {
     pub hide: bool,
     pub quit: bool,
+    /// mini-panneau : ouvrir le grand
+    pub grand: bool,
 }
 
 /// Identifiants du menu de l'icône.
@@ -329,6 +335,8 @@ impl App {
             Act::AppPlus => self.son.premier_plan_volume(&tray::exe_premier_plan()?, son::model::Geste::Pas(0.05)),
             Act::AppMoins => self.son.premier_plan_volume(&tray::exe_premier_plan()?, son::model::Geste::Pas(-0.05)),
             Act::AppMuet => self.son.premier_plan_volume(&tray::exe_premier_plan()?, son::model::Geste::Muet),
+            Act::Hdr => self.ecran.mettre_hdr(None),
+            Act::Entree => self.ecran.entree_raccourci(),
         })
     }
 
@@ -372,6 +380,18 @@ impl App {
             if self.son.sortie_nommee(&s.sortie).is_none() {
                 avis::erreur(tr!("Sortie introuvable : {s}", s = s.sortie));
             }
+        }
+        if !s.sorties_apps.is_empty() {
+            self.son.sorties_scene(s.sorties_apps.clone());
+            avant.sorties_apps = true;
+        }
+        if let Some(h) = s.hdr {
+            avant.hdr = self.ecran.hdr_etats();
+            self.ecran.mettre_hdr(Some(h));
+        }
+        if let Some(e) = &s.entree {
+            self.ecran.choisir_entree(e);
+            avant.entree = Some(e.ecran.clone());
         }
         if s.micro {
             avant.micro = Some(self.micro.est_coupe());
@@ -442,6 +462,13 @@ impl App {
         }
         if let Some(s) = a.sortie {
             self.son.sortie_nommee(&s);
+        }
+        if a.sorties_apps {
+            self.son.sorties_scene(vec![]);
+        }
+        self.ecran.rendre_hdr(&a.hdr);
+        if let Some(e) = &a.entree {
+            self.ecran.rendre_entree(e);
         }
         if let Some(m) = a.micro {
             self.micro.couper(m);
@@ -524,6 +551,16 @@ impl App {
         if self.micro.est_coupe() {
             tip.push_str(&format!(" · {}", tr!("micro coupé")));
         }
+        if self.energie.anti_veille_active() {
+            tip.push_str(&format!(" · {}", tr!("Anti-veille").to_lowercase()));
+        }
+        // l'icône montre le plus important des trois
+        tray::set_pastille(match (self.micro.est_coupe(), self.scenes.active.is_some(), self.energie.anti_veille_active()) {
+            (true, ..) => tray::Pastille::Micro,
+            (_, true, _) => tray::Pastille::Scene,
+            (.., true) => tray::Pastille::Veille,
+            _ => tray::Pastille::Aucune,
+        });
         let p = self.presence.resume();
         if !p.is_empty() {
             tip.push_str(&format!(" · {p}"));
@@ -549,8 +586,9 @@ impl App {
             "plan": self.energie.avant,
             "notifications": self.scenes.avant.notifications,
             "affichage": self.affichage.change(),
+            "hdr": self.scenes.avant.hdr,
         });
-        let vide = self.energie.avant.is_none() && self.scenes.avant.notifications.is_none() && !self.affichage.change();
+        let vide = self.scenes.avant.hdr.is_empty() && self.energie.avant.is_none() && self.scenes.avant.notifications.is_none() && !self.affichage.change();
         let f = crate::stockage::dossier().join("a-retablir.json");
         if vide {
             if f.exists() {
@@ -573,6 +611,9 @@ impl App {
         }
         if let Some(n) = j["notifications"].as_u64() {
             scenes::notifications::ecrire(n as u32);
+        }
+        if let Ok(h) = serde_json::from_value::<Vec<(String, bool)>>(j["hdr"].clone()) {
+            self.ecran.rendre_hdr(&h);
         }
         if j["affichage"].as_bool() == Some(true) {
             self.affichage.revenir_defaut();
@@ -672,7 +713,7 @@ impl App {
             tray::Systeme::Affichage => tr!("affichage changé"),
         });
         if quoi == tray::Systeme::Affichage {
-            self.ecran.reappliquer();
+            self.ecran.recharger();
         }
         self.ecran.verifier_bientot();
         if quoi == tray::Systeme::Veille {
@@ -699,6 +740,7 @@ impl App {
 
     pub fn on_show(&mut self) {
         self.son.on_show();
+        self.ecran.on_show();
     }
 
     pub fn on_hide(&mut self) {
@@ -887,7 +929,7 @@ impl App {
             v.push(Command::new(id, nom).group(tr!("LED")));
         }
         for (a, t) in &self.r.raccourcis {
-            if *a != Act::Panneau && a.montre() {
+            if *a != Act::Panneau {
                 v.push(Command::new(format!("act.{a:?}"), a.nom()).keys(socle::i18n::keys(t)).group(tr!("Actions")));
             }
         }
@@ -1052,6 +1094,97 @@ impl App {
                     self.enregistrer_raccourcis();
                 }
             }
+        }
+    }
+
+    pub fn mini_hauteur(&self) -> f32 {
+        let n = self.son.sorties.len().min(MINI_SORTIES) as f32;
+        16.0 + 2.0 * 44.0 + 10.0 + n * 42.0 + if n > 0.0 { 10.0 } else { 0.0 } + 36.0 + 12.0
+    }
+
+    /// Mini-panneau : luminosité, volume, sortie. La molette règle la ligne survolée.
+    pub fn mini(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.hab.debut(&ctx);
+        self.pal = *self.hab.palette();
+        let p = self.pal;
+        dessin::style(&ctx, dessin::Etat { image: false, sombre: self.hab.sombre(), pal: Some(p), arrondi: self.hab.arrondi() as f32, arrondi_choisi: self.hab.apparence.arrondi.is_some(), densite: 1.0, texte: self.hab.apparence.taille_texte });
+        for (g, t) in avis::prendre() {
+            if g == avis::Genre::Erreur { self.toasts.error(t) } else { self.toasts.info(t) }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.out.hide = true;
+        }
+        crate::journal::cause(tr!("mini-panneau"));
+        let z = ui.max_rect().shrink2(vec2(16.0, 12.0));
+        let mut y = z.top() + 4.0;
+        // une ligne : icône (clic), curseur, valeur
+        let mut ligne = |ui: &mut Ui, id: &str, ic: Icon, bulle: &str, v: &mut f32, plage: std::ops::RangeInclusive<f32>, pas: f32, texte: String| -> (bool, bool) {
+            let r = Rect::from_min_size(pos2(z.left(), y), vec2(z.width(), 40.0));
+            y += 44.0;
+            let b = ui.put(Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(28.0, 28.0)), |ui: &mut Ui| icons::button(ui, ic, 28.0, Look::tool(&p), bulle));
+            let mut change = false;
+            ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(Rect::from_min_max(pos2(r.left() + 36.0, r.center().y - 12.0), pos2(r.right() - 50.0, r.center().y + 12.0))), |ui| {
+                change = dessin::curseur(ui, v, plage.clone(), r.width() - 86.0).changed();
+            });
+            let n = dessin::crans(ui, r, Id::unique(("mini.molette", id.to_string())));
+            if n != 0.0 {
+                *v = (*v + n * pas).clamp(*plage.start(), *plage.end());
+                change = true;
+            }
+            ui.painter().text(pos2(r.right() - 2.0, r.center().y), Align2::RIGHT_CENTER, texte, dessin::fb(13.0), p.text);
+            (change, b.clicked())
+        };
+        let pos = self.ecran.position();
+        let mut v = pos as f32;
+        let (change, clic) = ligne(ui, "ecran", Icon::Sun, tr!("Niveau suivant"), &mut v, 3.0..=200.0, 5.0, format!("{} %", if pos > 100 { pos - 100 } else { pos }));
+        if change && v.round() as u8 != pos {
+            self.ecran.regler_position(v.round() as u8);
+        }
+        if clic {
+            self.ecran.suivant();
+        }
+        let (g, muet) = self.son.general();
+        let mut v = g * 100.0;
+        let texte = if muet { tr!("muet").to_string() } else { format!("{} %", v.round()) };
+        let (change, clic) = ligne(ui, "volume", if muet { Icon::Mute } else { Icon::Volume }, if muet { tr!("Rétablir le son") } else { tr!("Couper le son") }, &mut v, 0.0..=100.0, 2.0, texte);
+        if change {
+            self.son.regler_general(v / 100.0);
+        }
+        if clic {
+            self.son.general_muet(!muet);
+        }
+        let filet = |ui: &Ui, y: f32| ui.painter().hline(z.x_range(), y + 4.0, Stroke::new(1.0, p.border));
+        filet(ui, y);
+        y += 10.0;
+        let mut choisie = None;
+        for (i, s) in self.son.sorties.iter().take(MINI_SORTIES).enumerate() {
+            let r = Rect::from_min_size(pos2(z.left(), y), vec2(z.width(), 38.0));
+            y += 42.0;
+            if ligne_sortie(ui, &p, r, Id::unique(("mini.sortie", i)), s).on_hover_text(&s.nom).clicked() && !s.defaut {
+                choisie = Some(s.clone());
+            }
+        }
+        if let Some(s) = choisie {
+            self.son.choisir_sortie(&s);
+        }
+        if !self.son.sorties.is_empty() {
+            filet(ui, y);
+            y += 10.0;
+        }
+        let r = Rect::from_min_size(pos2(z.left(), y), vec2(z.width(), 36.0));
+        let resp = ui.interact(r, Id::unique("mini.grand"), Sense::click());
+        let h = anim::t(&ctx, resp.id.with("h"), resp.hovered());
+        ui.painter().rect_filled(r, dessin::coin_u8(ui, 12.0), p.text.gamma_multiply(0.07 * h));
+        ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, tr!("Ouvrir Control"), dessin::f(13.5), p.text);
+        ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, self.touche(Act::Panneau), dessin::f(12.0), p.muted);
+        if resp.clicked() {
+            self.out.grand = true;
+        }
+        self.toasts.ui(ui, &p);
+        if self.hab.modifie() {
+            self.r.apparence = self.hab.apparence.clone();
+            self.sale = true;
         }
     }
 
@@ -1252,7 +1385,9 @@ impl App {
                 self.reglages(ui, pal);
                 dessin::section(ui, |ui| {
                     socle::ui::section_header(ui, pal, tr!("SCÈNES"));
-                    self.scenes.ui(ui, pal, &niveaux, &sorties, &plans);
+                    self.ecran.demander_entrees();
+                    let c = scenes::Choix { entrees: self.ecran.entrees(), apps: self.son.apps(), hdr: self.ecran.hdr_possible(), niveaux: niveaux.clone(), sorties: sorties.clone(), plans: plans.clone() };
+                    self.scenes.ui(ui, pal, &c);
                 });
             }
         }
@@ -1438,24 +1573,12 @@ impl App {
         // lignes de hab.ligne() (40 en densité normale) au pas de ligne + 6, sous le titre
         let (hl, pas) = (self.hab.ligne(), self.hab.ligne() + (6.0 * self.hab.densite()).round());
         let y0 = (so.top() + 48.0).max(ts.bottom() + 6.0);
-        let coin = dessin::coin_u8(ui, 14.0);
         for (i, s) in self.son.sorties.clone().into_iter().enumerate() {
             let r = Rect::from_min_size(pos2(so.left() + 16.0, y0 + i as f32 * pas), vec2(so.width() - 32.0, hl));
             if r.bottom() > so.bottom() - 8.0 {
                 break;
             }
-            let resp = ui.interact(r, Id::unique(("acc.sortie", i)), Sense::click());
-            let h = anim::t(ui.ctx(), resp.id.with("h"), resp.hovered());
-            let (fond, c) = if s.defaut { (inv, sur_inv) } else { (neutre(h), p.text) };
-            ui.painter().rect_filled(r, coin, fond);
-            let nom = son::model::nom_court(&s.nom);
-            let bas = nom.to_lowercase();
-            let ic = if ["casque", "head", "écouteur", "ecouteur", "buds", "pods"].iter().any(|m| bas.contains(m)) { Icon::Audio } else { Icon::Volume };
-            icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(17.0, 17.0)), ic, c);
-            dessin::ligne(ui, pos2(r.left() + 42.0, r.center().y), nom, if s.defaut { dessin::fb(14.0) } else { dessin::f(14.0) }, c, r.width() - 84.0);
-            if s.defaut {
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(16.0, 16.0)), Icon::Check, c);
-            }
+            let resp = ligne_sortie(ui, p, r, Id::unique(("acc.sortie", i)), &s);
             let bulle = if k.is_empty() { s.nom.clone() } else { format!("{} · {k}", s.nom) };
             if resp.on_hover_text(bulle).clicked() && !s.defaut {
                 t = Some(self.son.choisir_sortie(&s));
@@ -1607,13 +1730,12 @@ impl App {
             socle::ui::section_header(ui, pal, tr!("RACCOURCIS GLOBAUX"));
             // éditeur commun (socle) : clic puis touches, conflits avec les autres applis signalés ;
             // pendant la saisie, les raccourcis globaux du Centre sont suspendus (voir `frame`)
-            let montres: Vec<usize> = (0..self.r.raccourcis.len()).filter(|i| self.r.raccourcis[*i].0.montre()).collect();
-            let mut liste = raccourcis::entrees(&montres.iter().map(|i| self.r.raccourcis[*i].clone()).collect::<Vec<_>>());
+            let mut liste = raccourcis::entrees(&self.r.raccourcis);
             if let Some(i) = socle::ui::raccourcis::editeur(ui, pal, raccourcis::id_editeur(), "Control", &mut liste) {
                 let t = liste[i].raccourci.map(|r| r.texte()).unwrap_or_default();
                 match raccourcis::parse(&t) {
                     Some(_) => {
-                        self.r.raccourcis[montres[i]].1 = t;
+                        self.r.raccourcis[i].1 = t;
                         self.sale = true;
                     }
                     None => avis::erreur(tr!("Raccourci invalide : « {k} » (ex. Ctrl+Alt+S)", k = socle::i18n::keys(&t))),
@@ -1621,6 +1743,23 @@ impl App {
             }
         });
     }
+}
+
+/// Une sortie audio : icône, nom, coche et couleurs inversées pour celle qui joue.
+fn ligne_sortie(ui: &Ui, p: &Colors, r: Rect, id: Id, s: &son::audio::Sortie) -> egui::Response {
+    let resp = ui.interact(r, id, Sense::click());
+    let h = anim::t(ui.ctx(), resp.id.with("h"), resp.hovered());
+    let (fond, c) = if s.defaut { dessin::inverse(ui) } else { (p.text.gamma_multiply(0.09 + 0.07 * h), p.text) };
+    ui.painter().rect_filled(r, dessin::coin_u8(ui, 14.0), fond);
+    let nom = son::model::nom_court(&s.nom);
+    let bas = nom.to_lowercase();
+    let ic = if ["casque", "head", "écouteur", "ecouteur", "buds", "pods"].iter().any(|m| bas.contains(m)) { Icon::Audio } else { Icon::Volume };
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(17.0, 17.0)), ic, c);
+    dessin::ligne(ui, pos2(r.left() + 42.0, r.center().y), nom, if s.defaut { dessin::fb(14.0) } else { dessin::f(14.0) }, c, r.width() - 84.0);
+    if s.defaut {
+        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), vec2(16.0, 16.0)), Icon::Check, c);
+    }
+    resp
 }
 
 /// Titre d'une tuile de l'accueil (un clic ouvre l'onglet), icône d'accent devant (maquette B :
@@ -1951,6 +2090,58 @@ mod tests {
         // deuxième appui : fin, tout revient
         a.basculer_scene(film);
         assert_eq!((a.scenes.active, a.ecran.scene.clone()), (None, None));
+    }
+
+    /// Mini-panneau : la molette règle la ligne survolée, un clic change la sortie.
+    #[test]
+    fn mini_panneau_a_la_molette() {
+        let mut a = app();
+        a.ecran.r.auto.actif = false;
+        a.ecran.r.fondu_ms = 0;
+        a.ecran.choisir(ecran::model::Etat::JOUR);
+        let ctx = egui::Context::default();
+        let h = a.mini_hauteur();
+        let image = |a: &mut App, ev: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(MINI, h))), events: ev, focused: true, ..Default::default() };
+            ctx.run_ui(raw, |ui| a.mini(ui)).textures_delta.clear();
+        };
+        // (zoom 1,25 : les positions d'entrée sont en points d'egui)
+        let molette = |y: f32, n: f32| vec![egui::Event::PointerMoved(pos2(150.0, y)), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, n), modifiers: Default::default(), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown }];
+        image(&mut a, vec![]);
+        let (p, (v, _)) = (a.ecran.position(), a.son.general());
+        image(&mut a, molette(36.0, 0.0));
+        image(&mut a, molette(36.0, -2.0));
+        assert_eq!((a.ecran.position(), a.son.general().0), (p - 10, v));
+        image(&mut a, molette(80.0, 0.0));
+        image(&mut a, molette(80.0, 1.0));
+        assert_eq!((a.ecran.position(), (a.son.general().0 * 100.0).round()), (p - 10, 44.0));
+        let clic = |y: f32, bas: bool| vec![egui::Event::PointerMoved(pos2(150.0, y)), egui::Event::PointerButton { pos: pos2(150.0, y), button: egui::PointerButton::Primary, pressed: bas, modifiers: Default::default() }];
+        // deuxième sortie
+        for b in [true, false] {
+            image(&mut a, clic(12.0 + 4.0 + 88.0 + 10.0 + 42.0 + 19.0, b));
+        }
+        assert!(a.son.sorties[1].defaut);
+        for b in [true, false] {
+            image(&mut a, clic(h - 30.0, b));
+        }
+        assert!(a.out.grand);
+    }
+
+    /// HDR, entrée vidéo et sorties par appli : appliqués par la scène, rendus à la fin.
+    #[test]
+    fn scene_hdr_entree_et_sorties_par_appli() {
+        let mut a = app();
+        let film = a.scenes.trouver("film").unwrap();
+        let s = &mut a.scenes.r.scenes[film];
+        (s.hdr, s.entree, s.sorties_apps) = (Some(true), Some(ecran::entree::Entree { ecran: "faux-1".into(), code: 0x11 }), vec![("opera".into(), "Speakers".into())]);
+        let etat = |a: &App| (a.ecran.hdr(), a.ecran.ecran.ecrans()[0].entree, a.son.sortie_de("opera"));
+        let avant = etat(&a);
+        assert_eq!(avant, (Some(false), Some(0x0F), None));
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), (Some(true), Some(0x11), Some("enceintes".into())));
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), avant);
+        assert!(a.son.moteur.reglages.sorties_apps.is_empty(), "une scène ne change pas ce qui est mémorisé");
     }
 
     #[test]

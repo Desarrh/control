@@ -265,3 +265,35 @@ HDR coupé = HDR off
 Aucun écran HDR = No HDR display
 Écran débranché = Display unplugged
 HDR refusé par Windows (code {c}) = Windows refused HDR (code {c})
+
+# --- 0.17 : écrans un par un, entrée vidéo, sortie par appli ---
+Écran : HDR = Screen: HDR
+Écran : autre entrée vidéo, puis retour = Screen: other video input, then back
+ÉCRAN = SCREEN
+ÉCRANS = SCREENS
+Plage = Range
+Rétroéclairage de cet écran quand le curseur commun est tout en bas, puis tout en haut : pour que deux modèles différents éclairent pareil = This screen's backlight when the shared slider is all the way down, then all the way up: makes two different models equally bright
+Entrée du raccourci = Shortcut input
+Le raccourci y va, puis revient à l'entrée d'avant = The shortcut goes there, then back to the previous input
+Entrée vidéo = Video input
+Entrée vidéo : {e} = Video input: {e}
+Entrée {n} = Input {n}
+Entrée : {e} = Input: {e}
+Déjà sur {e} = Already on {e}
+Entrée inconnue : {e} = Unknown input: {e}
+Écran introuvable = Screen not found
+L'écran ne dit pas son entrée actuelle : rien n'a changé = The screen doesn't report its current input: nothing changed
+L'écran n'annonce pas l'entrée {e} : rien n'a changé = The screen doesn't list {e}: nothing changed
+L'écran n'a pas confirmé {e} : retour à {a} = The screen didn't confirm {e}: back to {a}
+Écran injoignable : changez d'entrée avec son bouton = Screen unreachable: change the input with its own button
+Choisissez d'abord l'entrée du raccourci (onglet Écran) = First pick the shortcut's input (Screen tab)
+Sortie par appli = Output per app
++ Appli = + App
+Retirer = Remove
+Par défaut = Default
+Débranchée = Unplugged
+Cette version de Windows ne laisse pas choisir la sortie d'une appli = This version of Windows can't route an app to an output
+
+# --- 0.17 : mini-panneau ---
+mini-panneau = mini panel
+Niveau suivant = Next level

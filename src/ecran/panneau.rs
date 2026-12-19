@@ -2,7 +2,9 @@
 //! Le dessin collecte des actions, appliquées ensuite (convention des apps).
 
 use crate::avis;
-use crate::ecran::ecran::{Ecran, Voie};
+use crate::ecran::ecran::{Ecran, Voie, Vu};
+use crate::ecran::entree::{self, Entree, Voulu};
+use crate::ecran::hdr::{self, Hdr};
 use crate::ecran::model::*;
 use crate::tray;
 use egui::{Ui, vec2};
@@ -22,6 +24,9 @@ enum Act {
     Niveau(usize),
     Cmd(Cmd),
     Sale,
+    Reg(String, EcranReg),
+    Hdr(String, bool),
+    Entree(Entree),
 }
 
 /// Pas d'un fondu : environ 30 envois, puis plus rien (CPU 0 au repos).
@@ -56,7 +61,11 @@ pub struct Module {
     refuse: Option<Rendu>,
     sale_depuis: Option<Instant>,
     sale: bool,
-    hdr: bool,
+    hdr: Box<dyn Hdr>,
+    /// écrans vus par Windows, avec leur HDR
+    infos: Vec<hdr::Info>,
+    /// entrées demandées aux écrans (une fois, au premier besoin : ils mettent 1 s à répondre)
+    entrees_lues: bool,
     cle: Option<u32>,
     etat_ecrit: String,
     /// dernier niveau écrit dans `niveau-ecran.txt` (contrat avec les autres applis)
@@ -95,13 +104,15 @@ pub fn nom_niveau(n: &str) -> &str {
 }
 
 impl Module {
-    pub fn new(ecran: Box<dyn Ecran>, r: Reglages) -> Self {
+    pub fn new(mut ecran: Box<dyn Ecran>, r: Reglages) -> Self {
         let test = crate::stockage::essai();
-        let orig = ecran.retro_orig().unwrap_or(100);
+        ecran.regler(&r.ecrans);
+        let hdr = hdr::ouvrir(test);
+        let infos = hdr.lire();
         let mut a = Module {
             ecran,
             r,
-            orig,
+            orig: 100,
             voie: Voie::Gamma,
             affiche: None,
             voulu: None,
@@ -117,13 +128,135 @@ impl Module {
             refuse: None,
             sale_depuis: None,
             sale: false,
-            hdr: crate::ecran::hdr::etat(&*crate::ecran::hdr::ouvrir(test)) == Some(true),
+            hdr,
+            infos,
+            entrees_lues: false,
             cle: if test { Some(256) } else { crate::ecran::ecran::cle_gamma() },
             etat_ecrit: String::new(),
             niveau_ecrit: "",
         };
+        a.maj_orig();
         a.appliquer();
         a
+    }
+
+    // --- écrans un par un ------------------------------------------------------------------------
+
+    /// Rétroéclairage de l'utilisateur sur le curseur commun : celui du premier écran réglable.
+    fn maj_orig(&mut self) {
+        self.orig = self.ecran.ecrans().iter().find_map(|v| Some(self.reg(&v.id).pct(v.orig?))).unwrap_or(100);
+    }
+
+    fn reg(&self, id: &str) -> EcranReg {
+        self.r.ecrans.get(id).copied().unwrap_or_default()
+    }
+
+    /// Liste des écrans, entrée ou HDR changés.
+    pub fn ecrans_changes(&mut self) {
+        self.infos = self.hdr.lire();
+        self.maj_orig();
+    }
+
+    /// Panneau ouvert : l'entrée a pu changer avec les boutons de l'écran.
+    pub fn on_show(&mut self) {
+        if self.entrees_lues {
+            self.ecran.lire_entrees();
+        }
+    }
+
+    /// Au premier besoin : les entrées, que les écrans donnent en une seconde.
+    pub fn demander_entrees(&mut self) {
+        if !std::mem::replace(&mut self.entrees_lues, true) {
+            self.ecran.lire_entrees();
+        }
+    }
+
+    fn regler_ecran(&mut self, id: String, e: EcranReg) {
+        if e == EcranReg::default() {
+            self.r.ecrans.remove(&id);
+        } else {
+            self.r.ecrans.insert(id, e);
+        }
+        self.marquer();
+        self.ecran.regler(&self.r.ecrans);
+        self.maj_orig();
+        if let Some(r) = self.affiche {
+            self.envoyer(r);
+        }
+    }
+
+    pub fn hdr(&self) -> Option<bool> {
+        hdr::etat(&*self.hdr)
+    }
+
+    pub fn hdr_possible(&self) -> bool {
+        self.infos.iter().any(|i| i.possible)
+    }
+
+    /// HDR partout où il existe (`None` : bascule). Texte du toast.
+    pub fn mettre_hdr(&mut self, voulu: Option<bool>) -> String {
+        let t = hdr::mettre(&mut *self.hdr, voulu).unwrap_or_else(|e| e);
+        self.infos = self.hdr.lire();
+        t
+    }
+
+    /// Écrans en HDR et leur état, pour les remettre à la fin d'une scène.
+    pub fn hdr_etats(&self) -> Vec<(String, bool)> {
+        self.hdr.lire().into_iter().filter(|i| i.possible).map(|i| (i.id, i.actif)).collect()
+    }
+
+    pub fn rendre_hdr(&mut self, v: &[(String, bool)]) {
+        for (id, oui) in v {
+            if self.hdr_etats().iter().any(|(i, o)| i == id && o != oui)
+                && let Err(e) = self.hdr.regler(id, *oui) {
+                    avis::erreur(e);
+                }
+        }
+        self.infos = self.hdr.lire();
+    }
+
+    /// Entrées de tous les écrans, avec leur nom (« HDMI 1 », ou « Side 24 · HDMI 1 » à plusieurs).
+    pub fn entrees(&self) -> Vec<(Entree, String)> {
+        let v = self.ecran.ecrans();
+        v.iter().flat_map(|e| e.entrees.iter().map(|c| (Entree { ecran: e.id.clone(), code: *c }, if v.len() > 1 { format!("{} · {}", e.nom, entree::nom(*c)) } else { entree::nom(*c) }))).collect()
+    }
+
+    pub fn choisir_entree(&mut self, e: &Entree) {
+        self.ecran.entree(&e.ecran, Voulu::Code(e.code));
+    }
+
+    pub fn rendre_entree(&mut self, ecran: &str) {
+        self.ecran.entree(ecran, Voulu::Retour);
+    }
+
+    /// Raccourci : l'entrée choisie, puis celle d'avant.
+    pub fn entree_raccourci(&mut self) -> String {
+        let Some(e) = self.r.entree_raccourci.clone() else { return tr!("Choisissez d'abord l'entrée du raccourci (onglet Écran)").into() };
+        self.ecran.entree(&e.ecran, Voulu::Bascule(e.code));
+        String::new()
+    }
+
+    /// `--entree <hdmi1|dp1|…|retour> [écran]`
+    pub fn cli(&mut self, args: &[String]) -> Option<Result<String, String>> {
+        if args.first()? != "--entree" {
+            return None;
+        }
+        let q = args.get(1).map_or("", String::as_str);
+        let nom = args.get(2).map(|n| n.to_lowercase());
+        let Some(v) = self.ecran.ecrans().into_iter().find(|v| nom.as_ref().is_none_or(|n| v.nom.to_lowercase().contains(n))) else { return Some(Err(tr!("Écran introuvable").into())) };
+        if matches!(q, "retour" | "back") {
+            self.rendre_entree(&v.id);
+            return Some(Ok(String::new()));
+        }
+        // entrées pas encore lues : l'écran vérifiera lui-même avant de changer
+        let connues: &[u8] = if v.entrees.is_empty() { &[0x0F, 0x10, 0x11, 0x12, 0x1B] } else { &v.entrees };
+        Some(match entree::lire(q, connues) {
+            Some(c) => {
+                self.ecran.entree(&v.id, Voulu::Code(c));
+                Ok(String::new())
+            }
+            None => Err(tr!("Entrée inconnue : {e}", e = q)),
+        })
     }
 
     // --- décision --------------------------------------------------------------------------------
@@ -222,10 +355,20 @@ impl Module {
     /// Réapplique ce qui est sur l'écran même si rien n'a changé (un jeu ou un changement
     /// d'affichage l'a peut-être remis à zéro). Rien à faire si l'écran est normal.
     pub fn reappliquer(&mut self) {
-        self.ecran.recharger();
-        if let Some(r) = self.affiche.filter(|r| !r.neutre()) {
+        if let Some(r) = self.affiche.filter(|r| !self.neutre(r)) {
             self.envoyer(r);
         }
+    }
+
+    /// Écrans branchés, débranchés, HDR changé : tout relire, puis réappliquer.
+    pub fn recharger(&mut self) {
+        self.ecran.recharger();
+        self.ecrans_changes();
+        self.reappliquer();
+    }
+
+    fn neutre(&self, r: &Rendu) -> bool {
+        r.neutre() && self.r.ecrans.values().all(|e| e.ecart == 0)
     }
 
     /// Vérifie la rampe tout de suite puis un peu plus tard (le système la remet parfois à zéro
@@ -238,7 +381,7 @@ impl Module {
     /// La rampe a été remise à zéro par le système : on remet l'état voulu, sans en inventer un.
     fn verifier(&mut self) {
         self.verifie = Instant::now();
-        if self.fondu.is_none() && self.affiche.is_some_and(|r| !r.neutre()) && self.refuse != self.affiche && !self.ecran.intact() {
+        if self.fondu.is_none() && self.affiche.is_some_and(|r| !self.neutre(&r)) && self.refuse != self.affiche && !self.ecran.intact() {
             self.reappliquer();
             if self.ecran.intact() {
                 crate::journal::noter(tr!("écran"), tr!("remis à zéro par Windows ou le pilote : réappliqué"));
@@ -366,6 +509,12 @@ impl Module {
         self.scene = None;
         self.instant = true;
         self.fondu = None;
+        // aucun écran ne reste plus sombre que les autres (les plages restent)
+        self.r.ecrans.values_mut().for_each(|e| e.ecart = 0);
+        self.ecran.regler(&self.r.ecrans);
+        for id in entree::avant().keys() {
+            self.ecran.entree(id, Voulu::Retour);
+        }
         self.choisir(Etat::JOUR);
         // renvoyé même si rien n'a changé (l'urgence a pu passer à côté)
         if let Some(r) = self.voulu {
@@ -503,6 +652,7 @@ impl Module {
                 std::thread::sleep(Duration::from_millis((self.r.fondu_ms / PAS_FONDU) as u64));
             }
         }
+        self.ecran.regler(&Default::default());
         self.ecran.appliquer(&Etat::JOUR.rendu());
         let _ = std::fs::remove_file(dossier().join("etat.json"));
     }
@@ -511,7 +661,7 @@ impl Module {
         Some(match self.voie {
             Voie::Gamma => return None,
             Voie::Echec => (tr!("Réglage de l'écran impossible"), true),
-            Voie::Loupe if self.hdr => (tr!("HDR actif : teinte par la loupe Windows (sans effet en plein écran exclusif)"), false),
+            Voie::Loupe if self.infos.iter().any(|i| i.actif) => (tr!("HDR actif : teinte par la loupe Windows (sans effet en plein écran exclusif)"), false),
             Voie::Loupe if self.cle == Some(256) => (tr!("Clé gamma posée : rouvre ta session Windows pour un réglage plus fin et actif en jeu"), false),
             Voie::Loupe => (tr!("Clé GdiIcmGammaRange absente : repli sur la loupe Windows (sans effet en plein écran exclusif)"), false),
         })
@@ -525,6 +675,7 @@ impl Module {
             ("ecran.pause".into(), tr!("Écran : pause 1 min").into()),
             ("ecran.noir".into(), tr!("Écran : noir pur (écran éteint)").into()),
         ]);
+        v.extend(self.entrees().into_iter().enumerate().map(|(i, (_, n))| (format!("ecran.e{i}"), tr!("Entrée vidéo : {e}", e = n))));
         v
     }
 
@@ -533,6 +684,11 @@ impl Module {
             "report" => self.commande(Cmd::Report),
             "pause" => self.commande(Cmd::Pause),
             "noir" => self.commande(Cmd::Noir),
+            e if e.starts_with('e') => {
+                let (e, _) = self.entrees().into_iter().nth(e[1..].parse().ok()?)?;
+                self.choisir_entree(&e);
+                return None;
+            }
             n => self.niveau(n.strip_prefix('n')?.parse().ok()?),
         })
     }
@@ -541,7 +697,9 @@ impl Module {
 
     pub fn ui(&mut self, ui: &mut Ui, pal: &Colors) {
         let mut act = vec![];
+        self.demander_entrees();
         crate::dessin::section(ui, |ui| self.dessiner(ui, pal, &mut act));
+        crate::dessin::section(ui, |ui| self.dessiner_ecrans(ui, pal, &mut act));
         crate::dessin::section(ui, |ui| self.dessiner_reglages(ui, pal, &mut act));
         for a in act {
             self.agir(a);
@@ -554,6 +712,14 @@ impl Module {
             Act::Choisir(e) => self.choisir(e),
             Act::Niveau(i) => drop(self.niveau(i)),
             Act::Cmd(c) => avis::info(self.commande(c)),
+            Act::Reg(id, e) => self.regler_ecran(id, e),
+            Act::Hdr(id, oui) => {
+                if let Err(e) = self.hdr.regler(&id, oui) {
+                    avis::erreur(e);
+                }
+                self.infos = self.hdr.lire();
+            }
+            Act::Entree(e) => self.choisir_entree(&e),
             Act::Sale => {
                 self.marquer();
                 self.appliquer();
@@ -609,6 +775,79 @@ impl Module {
         if let Some((s, err)) = self.statut() {
             ui.label(egui::RichText::new(s).size(12.0).color(if err { pal.del } else { pal.muted }));
         }
+    }
+
+    /// Un bloc par écran : HDR, son curseur et sa plage (à plusieurs), ses entrées.
+    fn dessiner_ecrans(&mut self, ui: &mut Ui, pal: &Colors, act: &mut Vec<Act>) {
+        let vus = self.ecran.ecrans();
+        let seul = vus.len() < 2;
+        let commun = self.base().position(self.orig);
+        socle::ui::section_header(ui, pal, if seul { tr!("ÉCRAN") } else { tr!("ÉCRANS") });
+        for v in &vus {
+            self.dessiner_ecran(ui, pal, v, (!seul).then_some(commun), act);
+        }
+        let entrees = self.entrees();
+        if entrees.len() > 1 {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(tr!("Entrée du raccourci")).color(pal.muted)).on_hover_text(tr!("Le raccourci y va, puis revient à l'entrée d'avant"));
+                let choix = &mut self.r.entree_raccourci;
+                let actuel = entrees.iter().find(|(e, _)| Some(e) == choix.as_ref()).map_or(tr!("Aucune"), |(_, n)| n.as_str());
+                egui::ComboBox::from_id_salt("entree-raccourci").width(220.0).selected_text(actuel).show_ui(ui, |ui| {
+                    let mut change = ui.selectable_value(choix, None, tr!("Aucune")).changed();
+                    for (e, n) in &entrees {
+                        change |= ui.selectable_value(choix, Some(e.clone()), n).changed();
+                    }
+                    if change {
+                        act.push(Act::Sale);
+                    }
+                });
+            });
+        }
+    }
+
+    fn dessiner_ecran(&self, ui: &mut Ui, pal: &Colors, v: &Vu, commun: Option<u8>, act: &mut Vec<Act>) {
+        ui.horizontal(|ui| {
+            ui.add_sized([180.0, crate::dessin::haut(ui, 24.0)], egui::Label::new(egui::RichText::new(&v.nom).font(crate::dessin::fb(14.0)).color(pal.text)).truncate().halign(egui::Align::Min));
+            if let Some(i) = self.infos.iter().find(|i| i.id == v.id && i.possible) {
+                let mut oui = i.actif;
+                if ui.checkbox(&mut oui, "HDR").changed() {
+                    act.push(Act::Hdr(v.id.clone(), oui));
+                }
+            }
+        });
+        if let Some(commun) = commun {
+            let reg = self.reg(&v.id);
+            ui.horizontal(|ui| {
+                let retro = v.orig.is_some();
+                let mut p = reg.position(commun, retro) as f32;
+                let haut = if retro { 200.0 } else { 100.0 };
+                if crate::dessin::curseur(ui, &mut p, 3.0..=haut, 400.0).changed() {
+                    act.push(Act::Reg(v.id.clone(), EcranReg { ecart: p.round() as i16 - commun.min(haut as u8) as i16, ..reg }));
+                }
+                ui.add_sized([44.0, 20.0], egui::Label::new(egui::RichText::new(format!("{} %", if p > 100.0 { p as u8 - 100 } else { p as u8 })).color(pal.muted)));
+                if retro {
+                    let mut n = reg;
+                    ui.label(egui::RichText::new(tr!("Plage")).color(pal.muted)).on_hover_text(tr!("Rétroéclairage de cet écran quand le curseur commun est tout en bas, puis tout en haut : pour que deux modèles différents éclairent pareil"));
+                    let a = ui.add(egui::DragValue::new(&mut n.min).range(0..=reg.max.saturating_sub(10)).suffix(" %")).changed();
+                    ui.label(egui::RichText::new("–").color(pal.muted));
+                    let b = ui.add(egui::DragValue::new(&mut n.max).range(reg.min + 10..=100).suffix(" %")).changed();
+                    if a || b {
+                        act.push(Act::Reg(v.id.clone(), n));
+                    }
+                }
+            });
+        }
+        if v.entrees.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                for c in &v.entrees {
+                    let ici = v.entree == Some(*c);
+                    if ui.add(egui::Button::selectable(ici, entree::nom(*c)).min_size(vec2(110.0, crate::dessin::haut(ui, 30.0)))).clicked() && !ici {
+                        act.push(Act::Entree(Entree { ecran: v.id.clone(), code: *c }));
+                    }
+                }
+            });
+        }
+        ui.add_space(6.0);
     }
 
     fn dessiner_reglages(&mut self, ui: &mut Ui, pal: &Colors, act: &mut Vec<Act>) {
@@ -685,8 +924,15 @@ mod tests {
 
     struct Partage(std::rc::Rc<std::cell::RefCell<Faux>>);
     impl Ecran for Partage {
-        fn retro_orig(&self) -> Option<u8> {
-            self.0.borrow().retro_orig()
+        fn ecrans(&self) -> Vec<Vu> {
+            self.0.borrow().ecrans()
+        }
+        fn regler(&mut self, r: &crate::ecran::ecran::Reglages) {
+            self.0.borrow_mut().regler(r)
+        }
+        fn lire_entrees(&mut self) {}
+        fn entree(&mut self, id: &str, v: Voulu) {
+            self.0.borrow_mut().entree(id, v)
         }
         fn appliquer(&mut self, r: &Rendu) -> Voie {
             self.0.borrow_mut().appliquer(r)
@@ -769,6 +1015,49 @@ mod tests {
         assert!(f.borrow().dernier.unwrap().gain[0] < 0.5);
         a.commande(Cmd::Pause);
         assert!(f.borrow().dernier.unwrap().neutre());
+    }
+
+    #[test]
+    fn ecrans_un_par_un() {
+        let (mut a, f) = app();
+        assert_eq!(a.orig, 10, "le premier écran donne le curseur commun");
+        let n = f.borrow().appels;
+        a.regler_ecran("faux-2".into(), EcranReg { ecart: -20, min: 10, max: 80 });
+        assert_eq!(f.borrow().reglages["faux-2"].ecart, -20);
+        assert_eq!(f.borrow().appels, n + 1, "réappliqué tout de suite");
+        // remis à zéro par Windows alors que le curseur commun est au Jour : l'écart revient
+        f.borrow_mut().efface = true;
+        a.verifier_bientot();
+        a.tick();
+        assert!(!f.borrow().efface);
+        a.urgence();
+        assert_eq!(f.borrow().reglages["faux-2"], EcranReg { ecart: 0, min: 10, max: 80 });
+        a.regler_ecran("faux-2".into(), EcranReg::default());
+        assert!(a.r.ecrans.is_empty());
+    }
+
+    #[test]
+    fn entree_video_et_hdr() {
+        let (mut a, f) = app();
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let e = |i: usize| f.borrow().ecrans[i].entree;
+        assert_eq!(a.entrees()[1].1, "Desk 34 · HDMI 1");
+        assert!(!a.entree_raccourci().is_empty(), "rien de choisi : il le dit");
+        a.r.entree_raccourci = Some(Entree { ecran: "faux-1".into(), code: 0x11 });
+        a.entree_raccourci();
+        assert_eq!(e(0), Some(0x11));
+        a.entree_raccourci();
+        assert_eq!(e(0), Some(0x0F), "deuxième appui : retour");
+        assert!(a.cli(&s(&["--entree", "dp1", "side"])).unwrap().is_ok());
+        assert_eq!((e(0), e(1)), (Some(0x0F), Some(0x0F)));
+        assert!(a.cli(&s(&["--entree", "retour", "side"])).unwrap().is_ok());
+        assert_eq!(e(1), Some(0x11));
+        assert!(a.cli(&s(&["--entree", "hdmi2", "side"])).unwrap().is_err(), "entrée que cet écran n'a pas");
+        assert!(a.cli(&s(&["--mode"])).is_none());
+        let avant = a.hdr_etats();
+        assert_eq!((a.mettre_hdr(None), a.hdr()), ("HDR actif".into(), Some(true)));
+        a.rendre_hdr(&avant);
+        assert_eq!(a.hdr(), Some(false));
     }
 
     #[test]

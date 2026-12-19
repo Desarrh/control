@@ -101,6 +101,26 @@ impl Rendu {
         self.retro.is_none() && self.gain.iter().all(|g| (g - 1.0).abs() < 1e-4)
     }
 
+    /// Position du curseur unique (voir `Etat::position`). `orig` : rétroéclairage de l'utilisateur.
+    pub fn position(&self, orig: u8) -> u8 {
+        // (le gain du rouge est la luminosité : aucune teinte ne le baisse)
+        Etat { retro: self.retro, lum: self.gain[0], ..Etat::JOUR }.position(orig)
+    }
+
+    /// Le même rendu pour un écran donné : son écart déplace le curseur unique, sa plage borne le
+    /// rétroéclairage. `orig` : rétroéclairage de l'utilisateur sur cet écran, en % de la plage
+    /// DDC ; None : l'écran ne le règle pas, seule la luminosité logicielle joue.
+    pub fn pour(&self, e: &EcranReg, orig: Option<u8>) -> Rendu {
+        let (mut retro, mut gain) = (self.retro, self.gain);
+        if e.ecart != 0 {
+            let p = e.position(self.position(e.pct(orig.unwrap_or(100))), orig.is_some());
+            let lum = if p > 100 { 1.0 } else { p as f32 / 100.0 };
+            gain = gain.map(|g| g * lum / self.gain[0].max(LUM_MIN));
+            retro = Some(p.saturating_sub(100));
+        }
+        Rendu { retro: orig.and(retro).map(|r| e.brut(r)), gain }
+    }
+
     /// Mélange a → b (t de 0 à 1). `orig` remplace un rétroéclairage « non touché ».
     pub fn melange(a: &Rendu, b: &Rendu, t: f32, orig: u8) -> Rendu {
         let t = t.clamp(0.0, 1.0);
@@ -127,6 +147,39 @@ impl Rendu {
             }
         }
         r
+    }
+}
+
+/// Réglages d'un écran : écart avec le curseur commun, et plage de rétroéclairage (en % de celle de
+/// l'écran) pour que des modèles différents donnent la même lumière.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EcranReg {
+    pub ecart: i16,
+    pub min: u8,
+    pub max: u8,
+}
+
+impl Default for EcranReg {
+    fn default() -> Self {
+        EcranReg { ecart: 0, min: 0, max: 100 }
+    }
+}
+
+impl EcranReg {
+    /// Curseur commun (0 à 100) → % de la plage DDC.
+    pub fn brut(&self, p: u8) -> u8 {
+        let (a, b) = (self.min.min(90) as u32, (self.max.min(100) as u32).max(self.min.min(90) as u32 + 10));
+        (a + (b - a) * p.min(100) as u32 / 100) as u8
+    }
+    /// L'inverse.
+    pub fn pct(&self, brut: u8) -> u8 {
+        (0..=100).min_by_key(|p| self.brut(*p).abs_diff(brut)).unwrap_or(100)
+    }
+    /// Position de cet écran quand le curseur commun est à `commun`.
+    pub fn position(&self, commun: u8, retro: bool) -> u8 {
+        let haut = if retro { 200 } else { 100 };
+        (commun.min(haut) as i16 + self.ecart).clamp((LUM_MIN * 100.0) as i16, haut as i16) as u8
     }
 }
 
@@ -325,6 +378,10 @@ pub struct Reglages {
     pub sombre: Option<bool>,
     /// durée des fondus (écran et LED), en ms ; 0 : immédiat
     pub fondu_ms: u32,
+    /// par identifiant d'écran
+    pub ecrans: std::collections::BTreeMap<String, EcranReg>,
+    /// entrée vidéo du raccourci (None : pas encore choisie)
+    pub entree_raccourci: Option<crate::ecran::entree::Entree>,
 }
 
 impl Default for Reglages {
@@ -340,6 +397,8 @@ impl Default for Reglages {
             demarrage_windows: true,
             sombre: None,
             fondu_ms: 2000,
+            ecrans: Default::default(),
+            entree_raccourci: None,
         }
     }
 }
@@ -464,6 +523,33 @@ mod tests {
         // butée basse
         let e = j.avec_position(4, 10).pas(-50, 10);
         assert!((e.lum - LUM_MIN).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ecart_et_plage_par_ecran() {
+        let jour = Etat::JOUR.rendu();
+        let egal = EcranReg::default();
+        assert_eq!(jour.pour(&egal, Some(40)), jour, "rien de réglé : rien ne change");
+        assert_eq!(jour.pour(&egal, None), jour);
+        // plage 20 à 60 : le curseur commun entier tient dedans
+        let plage = EcranReg { ecart: 0, min: 20, max: 60 };
+        let r = |p: u8| Etat::JOUR.avec_position(p, 250).rendu();
+        assert_eq!((r(100).pour(&plage, Some(40)).retro, r(150).pour(&plage, Some(40)).retro, r(200).pour(&plage, Some(40)).retro), (Some(20), Some(40), Some(60)));
+        assert_eq!(jour.pour(&plage, Some(40)).retro, None, "Jour : celui de l'utilisateur");
+        assert_eq!((plage.pct(40), plage.pct(0), plage.pct(100)), (50, 0, 100));
+        // écart : l'écran suit le curseur commun, 30 points plus bas, jusque dans la partie logicielle
+        let bas = EcranReg { ecart: -30, ..egal };
+        assert_eq!(r(150).pour(&bas, Some(40)).retro, Some(20));
+        let x = r(110).pour(&bas, Some(40));
+        assert_eq!((x.retro, (x.gain[0] * 100.0).round()), (Some(0), 80.0));
+        assert_eq!(jour.pour(&bas, Some(40)).retro, Some(10));
+        // sans DDC/CI : la luminosité logicielle seulement
+        let x = jour.pour(&bas, None);
+        assert_eq!((x.retro, (x.gain[0] * 100.0).round()), (None, 70.0));
+        // jamais noir, et la teinte est gardée
+        let nuit = niveaux_defaut()[2].etat.rendu();
+        let x = nuit.pour(&EcranReg { ecart: -190, ..egal }, Some(40));
+        assert!((x.gain[0] - LUM_MIN).abs() < 1e-3 && x.gain[1] > 0.0 && x.gain[2] == 0.0);
     }
 
     #[test]

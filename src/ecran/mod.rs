@@ -3,6 +3,7 @@
 pub mod cli;
 #[allow(clippy::module_inception)]
 pub mod ecran;
+pub mod entree;
 pub mod hdr;
 pub mod model;
 pub mod panneau;

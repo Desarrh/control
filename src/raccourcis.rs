@@ -21,10 +21,12 @@ pub enum Act {
     AppPlus,
     AppMoins,
     AppMuet,
+    Hdr,
+    Entree,
 }
 
 impl Act {
-    pub const TOUS: [Act; 14] = [Act::Panneau, Act::EcranSuivant, Act::EcranPlus, Act::EcranMoins, Act::Urgence, Act::SortieSuivante, Act::Hud, Act::Micro, Act::ModeJeu, Act::Led, Act::ModeIa, Act::AppPlus, Act::AppMoins, Act::AppMuet];
+    pub const TOUS: [Act; 16] = [Act::Panneau, Act::EcranSuivant, Act::EcranPlus, Act::EcranMoins, Act::Urgence, Act::SortieSuivante, Act::Hud, Act::Micro, Act::ModeJeu, Act::Led, Act::ModeIa, Act::AppPlus, Act::AppMoins, Act::AppMuet, Act::Hdr, Act::Entree];
 
     pub fn defaut(self) -> &'static str {
         match self {
@@ -42,6 +44,8 @@ impl Act {
             Act::AppPlus => "Ctrl+Alt+PgPréc",
             Act::AppMoins => "Ctrl+Alt+PgSuiv",
             Act::AppMuet => "Ctrl+Alt+Début",
+            Act::Hdr => "Ctrl+Alt+D",
+            Act::Entree => "Ctrl+Alt+V",
         }
     }
 
@@ -61,12 +65,9 @@ impl Act {
             Act::AppPlus => tr!("Appli au premier plan : plus fort"),
             Act::AppMoins => tr!("Appli au premier plan : moins fort"),
             Act::AppMuet => tr!("Appli au premier plan : couper ou rétablir le son"),
+            Act::Hdr => tr!("Écran : HDR"),
+            Act::Entree => tr!("Écran : autre entrée vidéo, puis retour"),
         }
-    }
-
-    /// Montré dans les réglages et la palette ? (les derniers ajoutés attendent l'accord visuel)
-    pub fn montre(self) -> bool {
-        !matches!(self, Act::AppPlus | Act::AppMoins | Act::AppMuet)
     }
 
     /// Répétition permise quand la touche reste enfoncée.

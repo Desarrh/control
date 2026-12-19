@@ -36,6 +36,8 @@ pub enum Event {
     Led,
     /// une lecture des batteries est arrivée
     Batteries,
+    /// écrans : liste, entrée ou réponse du DDC/CI
+    Ecrans,
     /// session verrouillée (vrai) ou déverrouillée
     Session(bool),
     /// clic sur le rappel du soir : 0 = « Encore 10 min », 1 = rituel
@@ -57,6 +59,16 @@ const ETAT_ECRAN: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0
 
 fn meme_guid(a: &windows_sys::core::GUID, b: &windows_sys::core::GUID) -> bool {
     (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
+}
+
+/// Ce que montre l'icône : un point de couleur en bas à droite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Pastille {
+    Aucune,
+    Micro,
+    Scene,
+    Veille,
 }
 
 /// Une ligne du menu de l'icône. `id == 0` : séparateur.
@@ -88,6 +100,7 @@ static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
 static HWND_TOAST: AtomicIsize = AtomicIsize::new(0);
 static TIP: Mutex<String> = Mutex::new(String::new());
+static PASTILLE: AtomicU32 = AtomicU32::new(Pastille::Aucune as u32);
 static TOAST: Mutex<String> = Mutex::new(String::new());
 static TOAST_MS: AtomicU32 = AtomicU32::new(1400);
 static MENU: Mutex<Vec<Item>> = Mutex::new(Vec::new());
@@ -136,15 +149,58 @@ fn tip() -> String {
     if t.is_empty() { "Control".into() } else { t }
 }
 
+/// L'icône de l'appli à `px` pixels, avec un point net (sans contour) : rouge micro coupé, bleu
+/// scène active, ambre anti-veille.
+fn dessiner_icone(px: u32, p: u32) -> Option<image::RgbaImage> {
+    let img = image::load_from_memory(include_bytes!("../assets/icon64.png")).ok()?.to_rgba8();
+    let mut img = image::imageops::resize(&img, px, px, image::imageops::FilterType::Lanczos3);
+    let c = [[0, 0, 0], [0xE5, 0x3B, 0x3B], [0x4F, 0xB4, 0xFF], [0xFF, 0xB8, 0x2E]][p as usize % 4];
+    let (t, rayon) = (px as f32, px as f32 * 0.25);
+    for (x, y, v) in img.enumerate_pixels_mut() {
+        let d = (x as f32 + 0.5 - (t - rayon)).hypot(y as f32 + 0.5 - (t - rayon));
+        let k = (rayon - d + 0.5).clamp(0.0, 1.0);
+        // l'icône s'efface d'un pixel autour du point, pour qu'il se lise sur ses couleurs
+        let garde = (d - rayon - t / 16.0 + 0.5).clamp(0.0, 1.0);
+        let a = v.0[3] as f32 / 255.0 * garde;
+        let total = k + a * (1.0 - k);
+        for i in 0..3 {
+            v.0[i] = if total > 0.0 { ((c[i] as f32 * k + v.0[i] as f32 * a * (1.0 - k)) / total).round() as u8 } else { 0 };
+        }
+        v.0[3] = (total * 255.0).round() as u8;
+    }
+    Some(img)
+}
+
+/// Icône à montrer maintenant : celle de l'exe, ou la même avec son point.
+fn icone_actuelle() -> HICON {
+    static FAITE: AtomicIsize = AtomicIsize::new(0);
+    let p = PASTILLE.load(Ordering::Relaxed);
+    unsafe {
+        let mut h = std::ptr::null_mut();
+        if p != Pastille::Aucune as u32 && let Some(img) = dessiner_icone(GetSystemMetrics(SM_CXSMICON).max(16) as u32, p) {
+            let (w, px) = (img.width() as i32, img.as_raw());
+            let bgra: Vec<u8> = px.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+            let masque = vec![0u8; (w as usize).div_ceil(16) * 2 * w as usize];
+            h = CreateIcon(std::ptr::null_mut(), w, w, 1, 32, masque.as_ptr(), bgra.as_ptr());
+        }
+        // Windows copie l'icône : la précédente peut partir
+        let avant = FAITE.swap(h as isize, Ordering::Relaxed);
+        if avant != 0 {
+            DestroyIcon(avant as HICON);
+        }
+        if h.is_null() {
+            h = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
+        }
+        if h.is_null() { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) } else { h }
+    }
+}
+
 fn icon(hwnd: HWND, add: bool) {
     unsafe {
         let mut nid = base(hwnd);
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
-        if nid.hIcon.is_null() {
-            nid.hIcon = LoadIconW(std::ptr::null_mut(), IDI_APPLICATION);
-        }
+        nid.hIcon = icone_actuelle();
         copy_into(&mut nid.szTip, &tip());
         Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &nid);
     }
@@ -322,7 +378,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_SET_TIP => {
             let mut nid = base(hwnd);
-            nid.uFlags = NIF_TIP;
+            nid.uFlags = NIF_TIP | NIF_ICON;
+            nid.hIcon = icone_actuelle();
             copy_into(&mut nid.szTip, &tip());
             unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
             0
@@ -507,6 +564,13 @@ pub fn set_tip(text: &str) {
         *t = text.to_string();
     }
     post(WM_SET_TIP, 0, 0);
+}
+
+/// Point de l'icône. Rien n'est redessiné s'il n'a pas changé.
+pub fn set_pastille(p: Pastille) {
+    if PASTILLE.swap(p as u32, Ordering::Relaxed) != p as u32 {
+        post(WM_SET_TIP, 0, 0);
+    }
 }
 
 /// Petit toast discret près de l'horloge (sans son, sans focus).
@@ -713,6 +777,36 @@ pub fn eteindre_ecran() {
 pub fn cle(exe: &str) -> String {
     let nom = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_lowercase();
     nom.strip_suffix(".exe").unwrap_or(&nom).to_string()
+}
+
+#[cfg(test)]
+mod tests_icone {
+    /// `CENTRE_PLANCHE=<fichier.png>` : les quatre états à 16, 20, 24 et 32 px, agrandis sans lissage,
+    /// sur une barre des tâches sombre puis claire.
+    #[test]
+    fn icone_d_etat() {
+        let i = |px, p| super::dessiner_icone(px, p).unwrap();
+        for (p, c) in [(1, [0xE5, 0x3B, 0x3B, 255]), (2, [0x4F, 0xB4, 0xFF, 255]), (3, [0xFF, 0xB8, 0x2E, 255])] {
+            assert_eq!(i(16, p).get_pixel(12, 12).0, c, "point plein à 16 px");
+            assert_eq!(i(32, p).get_pixel(4, 16), i(32, 1).get_pixel(4, 16), "le reste de l'icône ne change pas");
+        }
+        let Some(f) = std::env::var_os("CENTRE_PLANCHE") else { return };
+        let (z, case) = (6, 32 * 6 + 24);
+        let mut out = image::RgbaImage::new(case * 4, case * 8);
+        for (b, fond) in [[32u8, 32, 32, 255], [238, 238, 238, 255]].into_iter().enumerate() {
+            for (t, px) in [16u32, 20, 24, 32].into_iter().enumerate() {
+                for p in 0..4u32 {
+                    let base = image::load_from_memory(include_bytes!("../assets/icon64.png")).unwrap().to_rgba8();
+                    let img = if p == 0 { image::imageops::resize(&base, px, px, image::imageops::FilterType::Lanczos3) } else { i(px, p) };
+                    let mut c = image::RgbaImage::from_pixel(case, case, image::Rgba(fond));
+                    let g = image::imageops::resize(&img, px * z, px * z, image::imageops::FilterType::Nearest);
+                    image::imageops::overlay(&mut c, &g, 12, 12);
+                    image::imageops::replace(&mut out, &c, (p * case) as i64, ((b * 4 + t) as u32 * case) as i64);
+                }
+            }
+        }
+        out.save(f).unwrap();
+    }
 }
 
 #[cfg(test)]

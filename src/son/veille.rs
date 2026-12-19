@@ -32,6 +32,7 @@ struct Peripheriques(Puits, mpsc::Sender<()>);
 
 impl IMMNotificationClient_Impl for Peripheriques_Impl {
     fn OnDeviceStateChanged(&self, _id: &PCWSTR, _etat: DEVICE_STATE) -> windows::core::Result<()> {
+        let _ = self.1.send(());
         (self.0)(Signal::Peripheriques);
         Ok(())
     }
@@ -43,7 +44,7 @@ impl IMMNotificationClient_Impl for Peripheriques_Impl {
     }
     fn OnDefaultDeviceChanged(&self, flux: EDataFlow, role: ERole, _id: &PCWSTR) -> windows::core::Result<()> {
         if flux == eRender && role == eConsole {
-            let _ = self.1.send(()); // réabonnement aux sessions du nouveau périphérique
+            let _ = self.1.send(()); // réabonnement aux sessions
             (self.0)(Signal::Peripheriques);
         }
         Ok(())
@@ -67,9 +68,12 @@ pub fn start(puits: impl Fn(Signal) + Send + Sync + 'static) {
         }
         let notif: IAudioSessionNotification = Sessions(puits).into();
         loop {
-            // abonnement aux sessions de la sortie par défaut actuelle
-            let mgr: Option<IAudioSessionManager2> = unsafe { en.GetDefaultAudioEndpoint(eRender, eConsole).and_then(|d| d.Activate(CLSCTX_ALL, None)) }.ok();
-            if let Some(m) = &mgr {
+            // abonnement aux sessions de toutes les sorties (une app peut jouer ailleurs que sur
+            // celle par défaut)
+            let mgrs: Vec<IAudioSessionManager2> = unsafe {
+                en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).map(|c| (0..c.GetCount().unwrap_or(0)).filter_map(|i| c.Item(i).ok()?.Activate(CLSCTX_ALL, None).ok()).collect()).unwrap_or_default()
+            };
+            for m in &mgrs {
                 unsafe {
                     let _ = m.RegisterSessionNotification(&notif);
                     let _ = m.GetSessionEnumerator(); // nécessaire pour recevoir les notifications
@@ -78,7 +82,9 @@ pub fn start(puits: impl Fn(Signal) + Send + Sync + 'static) {
             if rx.recv().is_err() {
                 return;
             }
-            if let Some(m) = &mgr {
+            // plusieurs signaux pour un même branchement : un seul réabonnement
+            while rx.try_recv().is_ok() {}
+            for m in &mgrs {
                 unsafe {
                     let _ = m.UnregisterSessionNotification(&notif);
                 }
