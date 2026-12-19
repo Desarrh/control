@@ -17,10 +17,14 @@ pub enum Act {
     ModeJeu,
     Led,
     ModeIa,
+    /// volume de l'appli au premier plan
+    AppPlus,
+    AppMoins,
+    AppMuet,
 }
 
 impl Act {
-    pub const TOUS: [Act; 11] = [Act::Panneau, Act::EcranSuivant, Act::EcranPlus, Act::EcranMoins, Act::Urgence, Act::SortieSuivante, Act::Hud, Act::Micro, Act::ModeJeu, Act::Led, Act::ModeIa];
+    pub const TOUS: [Act; 14] = [Act::Panneau, Act::EcranSuivant, Act::EcranPlus, Act::EcranMoins, Act::Urgence, Act::SortieSuivante, Act::Hud, Act::Micro, Act::ModeJeu, Act::Led, Act::ModeIa, Act::AppPlus, Act::AppMoins, Act::AppMuet];
 
     pub fn defaut(self) -> &'static str {
         match self {
@@ -35,6 +39,9 @@ impl Act {
             Act::ModeJeu => "Ctrl+Alt+G",
             Act::Led => "Ctrl+Alt+L",
             Act::ModeIa => "Ctrl+Alt+I",
+            Act::AppPlus => "Ctrl+Alt+PgPréc",
+            Act::AppMoins => "Ctrl+Alt+PgSuiv",
+            Act::AppMuet => "Ctrl+Alt+Début",
         }
     }
 
@@ -51,12 +58,20 @@ impl Act {
             Act::ModeJeu => tr!("Mode jeu"),
             Act::Led => tr!("LED : allumer ou éteindre"),
             Act::ModeIa => tr!("Mode IA"),
+            Act::AppPlus => tr!("Appli au premier plan : plus fort"),
+            Act::AppMoins => tr!("Appli au premier plan : moins fort"),
+            Act::AppMuet => tr!("Appli au premier plan : couper ou rétablir le son"),
         }
+    }
+
+    /// Montré dans les réglages et la palette ? (les derniers ajoutés attendent l'accord visuel)
+    pub fn montre(self) -> bool {
+        !matches!(self, Act::AppPlus | Act::AppMoins | Act::AppMuet)
     }
 
     /// Répétition permise quand la touche reste enfoncée.
     pub fn repete(self) -> bool {
-        matches!(self, Act::EcranPlus | Act::EcranMoins)
+        matches!(self, Act::EcranPlus | Act::EcranMoins | Act::AppPlus | Act::AppMoins)
     }
 }
 

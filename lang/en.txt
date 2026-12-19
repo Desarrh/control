@@ -254,3 +254,14 @@ urgence = emergency
 sortie de veille = wake from sleep
 écran rallumé = screen back on
 affichage changé = display changed
+
+# --- 0.16 : appli au premier plan, HDR ---
+Appli au premier plan : plus fort = App in front: louder
+Appli au premier plan : moins fort = App in front: quieter
+Appli au premier plan : couper ou rétablir le son = App in front: mute or unmute
+{app} : aucun son à régler = {app}: no sound to adjust
+HDR actif = HDR on
+HDR coupé = HDR off
+Aucun écran HDR = No HDR display
+Écran débranché = Display unplugged
+HDR refusé par Windows (code {c}) = Windows refused HDR (code {c})

@@ -341,7 +341,7 @@ impl Module {
                 }
             }
         };
-        let mut m = Module { micros, liste: vec![], r: stockage::charger("micro"), coupe: false, parole: false, test: test || socle::testmode::enabled(), sale: false, lu: Instant::now(), deja: vec![], par_centre: false };
+        let mut m = Module { micros, liste: vec![], r: stockage::charger("micro"), coupe: false, parole: false, test: test || crate::stockage::essai(), sale: false, lu: Instant::now(), deja: vec![], par_centre: false };
         m.relire();
         m.voyant();
         m

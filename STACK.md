@@ -133,6 +133,12 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Appli au premier plan, HDR en ligne de commande (v0.16.0)
+
+- **Volume de l'appli au premier plan** : Ctrl+Alt+PgPréc / PgSuiv / Début, `--volume premier-plan +5`, `--muet premier-plan`. Même exe que la fenêtre, sinon une appli du même dossier (Steam) ; l'exe d'une appli du Store est celui de sa fenêtre enfant. Les trois lignes ne sont pas encore dans l'éditeur des réglages ni dans Ctrl+K (`Act::montre`, accord visuel attendu) ; d'ici là elles se changent dans `centre.json`.
+- **HDR** : `src/ecran/hdr.rs`, trait `Hdr` (vrai et factice). `--hdr etat` : code 0 actif, 1 coupé, 2 aucun écran HDR ; `--etat --json` : clé `hdr`. Forme 24H2 de l'API (types 15 et 16) puis l'ancienne.
+- **Essais** : `stockage::essai()` (mode test ou `cargo test`) garde tout ce qui sort de Control. `socle::voisines` trouve les vraies applis depuis `target\debug\deps` : sans cette garde, un test lançait le vrai Lookout.
+
 ### Socle v0.7.4 (v0.15.1)
 
 - **Recherche de mise à jour** sans l'API GitHub (60 requêtes par heure et par adresse) : redirection de `releases/latest`, puis fichier `SHA256SUMS` de la version. **À chaque publication**, joindre `SHA256SUMS` (`C:\Dev\outils\sommes.ps1 Control.exe Centre.exe <zip>`) dans la même commande `gh release create`, et garder les noms de fichiers : les versions ≤ 0.15.0 passent encore par l'API et `digest`.

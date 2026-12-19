@@ -146,6 +146,24 @@ impl Module {
         tr!("Volume {v}", v = arrondi_pct(v))
     }
 
+    /// Raccourcis de l'appli au premier plan : volume ou sourdine. Monter le son le rétablit.
+    pub fn premier_plan_volume(&mut self, exe: &str, g: Geste) -> String {
+        self.rafraichir();
+        let Some(s) = trouver_exe(&self.sessions, exe).cloned() else {
+            return tr!("{app} : aucun son à régler", app = crate::son::audio::cle(exe));
+        };
+        let muet = if g == Geste::Muet { !s.muet } else { s.muet && !matches!(g, Geste::Pas(d) if d > 0.0) };
+        if muet != s.muet {
+            self.appliquer(Action::Muet(s.app.clone(), muet));
+        }
+        let mut v = s.volume;
+        if let Geste::Pas(d) = g {
+            v = (v + d).clamp(0.0, 1.0);
+            self.appliquer(Action::Volume(s.app.clone(), v));
+        }
+        if muet { format!("{} · {}", s.nom, tr!("muet")) } else { format!("{} · {}", s.nom, arrondi_pct(v)) }
+    }
+
     /// Raccourci ou menu : sortie suivante. Renvoie le texte du toast.
     pub fn sortie_suivante(&mut self) -> String {
         let sorties = self.audio.sorties().unwrap_or_default();
@@ -418,6 +436,19 @@ mod tests {
 
     fn s(nom: &str, defaut: bool) -> Sortie {
         Sortie { id: nom.into(), nom: nom.into(), defaut }
+    }
+
+    #[test]
+    fn volume_de_l_appli_au_premier_plan() {
+        crate::essai::dossier("son");
+        let mut m = Module::new(Box::new(crate::son::audio::Faux::demo()), Reglages::default());
+        let exe = r"C:\Riot\VALORANT.exe";
+        assert_eq!(m.premier_plan_volume(exe, Geste::Pas(-0.05)), "Star Racer · 85 %");
+        assert_eq!(m.premier_plan_volume(exe, Geste::Muet), "Star Racer · muet");
+        assert_eq!(m.premier_plan_volume(exe, Geste::Pas(-0.05)), "Star Racer · muet", "baisser ne rétablit pas le son");
+        assert_eq!(m.premier_plan_volume(exe, Geste::Pas(0.05)), "Star Racer · 85 %", "monter, si");
+        assert_eq!(m.moteur.reglages.volumes.get("valorant"), Some(&85), "mémorisé");
+        assert_eq!(m.premier_plan_volume(r"C:\x\notepad.exe", Geste::Muet), "notepad : aucun son à régler");
     }
 
     #[test]

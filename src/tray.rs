@@ -672,6 +672,28 @@ pub fn premier_plan_actuel() -> Option<(u32, String, isize)> {
     }
 }
 
+/// Exe de l'appli au premier plan ; pour une appli du Store, le sien et pas celui de son cadre
+/// (`ApplicationFrameHost.exe`).
+pub fn exe_premier_plan() -> Option<String> {
+    let (pid, exe, h) = premier_plan_actuel()?;
+    if cle(&exe) != "applicationframehost" {
+        return Some(exe);
+    }
+    let mut enfant = std::ptr::null_mut();
+    loop {
+        // SAFETY : parcours des fenêtres enfants, sans pointeur gardé
+        enfant = unsafe { FindWindowExW(h as HWND, enfant, std::ptr::null(), std::ptr::null()) };
+        if enfant.is_null() {
+            return Some(exe);
+        }
+        let mut p = 0u32;
+        unsafe { GetWindowThreadProcessId(enfant, &mut p) };
+        if p != pid && let Some(e) = exe_of(p) {
+            return Some(e);
+        }
+    }
+}
+
 /// Pas le moment d'afficher quoi que ce soit : plein écran, présentation, session verrouillée,
 /// heures calmes (avis de Windows), ou fenêtre du premier plan qui couvre son écran.
 pub fn occupe() -> bool {

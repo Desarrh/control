@@ -21,6 +21,10 @@ Control replaces three earlier apps and keeps their commands working:
 
 **Batteries** (v0.12.0): the charge of connected Bluetooth devices (headset, mouse, keyboard, controller) on the Home tab, next to the clock, with details in the Power tab. Control only reads what Windows already knows: it never pairs, connects or wakes a device. Windows keeps the last value for months without dating it, so Control says when a value is old or of unknown age, and shows "not reported" for devices that say nothing. Xbox controllers may only give a rough level (low, medium, full). One quiet notice below 15 %, once per discharge, never while gaming or in full screen; it can be turned off.
 
+**The app in front** (v0.16.0): `Ctrl+Alt+PgUp` / `Ctrl+Alt+PgDn` change the volume of the app you are using, `Ctrl+Alt+Home` mutes it, with nothing to set up per app. From a script: `--volume premier-plan +5`, `--muet premier-plan`.
+
+**HDR from the command line** (v0.16.0): `--hdr basculer|activer|couper`, and `--hdr etat` answers with its exit code: 0 on, 1 off, 2 no HDR display.
+
 **Same theme everywhere** (v0.15.0): a theme applied to all apps or imported from a file now gives Control the same look as the app it came from: background, panels, corners, accent and font. It never changes the screen, the sound or the LEDs.
 
 **Updates in one place** (v0.14.0): the top of Settings shows the installed version, checks once a day (you can turn it off) and updates in one click; a small badge in the sidebar and an entry in the tray menu appear when a new version is out. The glass tint and blur sliders now go all the way to zero, and the Windows background can follow the desktop or stay fixed in the window.
@@ -35,7 +39,7 @@ Control replaces three earlier apps and keeps their commands working:
 
 ## Shortcuts (all configurable)
 
-`Ctrl+Alt+C` open/close · `Ctrl+Alt+End` next screen level · `Ctrl+Alt+↑/↓` brighter/dimmer · `Ctrl+Alt+S` next audio output · `Ctrl+Alt+H` HUD · `Ctrl+Alt+M` mic · `Ctrl+Alt+G` game mode · `Ctrl+Alt+L` LEDs on/off · `Ctrl+Alt+I` AI mode · `Ctrl+Alt+Pause` **panic: everything back to normal** · scroll on the tray icon: master volume · `Ctrl+K` command palette · `F1` help.
+`Ctrl+Alt+C` open/close · `Ctrl+Alt+End` next screen level · `Ctrl+Alt+↑/↓` brighter/dimmer · `Ctrl+Alt+S` next audio output · `Ctrl+Alt+H` HUD · `Ctrl+Alt+M` mic · `Ctrl+Alt+G` game mode · `Ctrl+Alt+L` LEDs on/off · `Ctrl+Alt+I` AI mode · `Ctrl+Alt+PgUp/PgDn` louder/quieter for the app in front, `Ctrl+Alt+Home` mutes it · `Ctrl+Alt+Pause` **panic: everything back to normal** · scroll on the tray icon: master volume · `Ctrl+K` command palette · `F1` help.
 
 ## Command line
 
@@ -47,6 +51,8 @@ Control.exe --rituel
 Control.exe --led <off|on|#RRGGBB|mode:<name>>
 Control.exe --micro <basculer|couper|activer>
 Control.exe --hud <basculer|afficher|masquer>
+Control.exe --volume <app|general|premier-plan> <0-100|+5|-5>   --muet <app|general|premier-plan>
+Control.exe --hdr <etat|basculer|activer|couper>
 Control.exe --mode <2560x1440@144|retablir>
 Control.exe --alimentation <name|retablir>   --veille-dans <min>   --veille-fin-video   --annuler-veille
 Control.exe --anti-veille <min|non>

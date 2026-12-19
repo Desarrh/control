@@ -326,6 +326,9 @@ impl App {
             Act::ModeJeu => self.basculer_scene(self.scenes.trouver("jeu")?),
             Act::Led => self.led.basculer(),
             Act::ModeIa => self.basculer_scene(self.scenes.trouver("ia")?),
+            Act::AppPlus => self.son.premier_plan_volume(&tray::exe_premier_plan()?, son::model::Geste::Pas(0.05)),
+            Act::AppMoins => self.son.premier_plan_volume(&tray::exe_premier_plan()?, son::model::Geste::Pas(-0.05)),
+            Act::AppMuet => self.son.premier_plan_volume(&tray::exe_premier_plan()?, son::model::Geste::Muet),
         })
     }
 
@@ -358,7 +361,7 @@ impl App {
             }
         }
         let Some(s) = self.scenes.r.scenes.get(i).cloned() else { return String::new() };
-        let test = socle::testmode::enabled();
+        let test = crate::stockage::essai();
         let mut avant = scenes::Avant::default();
         if s.ecran != ecran::model::Action::Garder {
             self.ecran.scene = Some(s.ecran.clone());
@@ -720,7 +723,7 @@ impl App {
         // en fondu (5 s au plus : la version suivante et Copper en attendent 15), puis
         // rétroéclairage d'origine remis tout de suite (le thread DDC ne survit pas à la sortie)
         self.ecran.quitter();
-        if !socle::testmode::enabled() {
+        if !crate::stockage::essai() {
             ecran::ecran::urgence();
         }
         self.hud.arreter();
@@ -754,7 +757,7 @@ impl App {
         let jeu = self.scenes.trouver("jeu");
         let mode_jeu = jeu.is_some() && self.scenes.active == jeu;
         let (hud, absent) = (&self.hud, self.presence.absent());
-        if let Some(t) = self.batteries.alerte(|| mode_jeu || absent || (!socle::testmode::enabled() && (tray::occupe() || hud.en_jeu()))) {
+        if let Some(t) = self.batteries.alerte(|| mode_jeu || absent || (!crate::stockage::essai() && (tray::occupe() || hud.en_jeu()))) {
             avis::alerte(t);
         }
         self.batteries.flush();
@@ -771,7 +774,7 @@ impl App {
     }
 
     fn appliquer_presence(&mut self, actions: Vec<presence::Action>) {
-        let test = socle::testmode::enabled();
+        let test = crate::stockage::essai();
         for a in actions {
             match a {
                 presence::Action::Partir => {
@@ -884,7 +887,7 @@ impl App {
             v.push(Command::new(id, nom).group(tr!("LED")));
         }
         for (a, t) in &self.r.raccourcis {
-            if *a != Act::Panneau {
+            if *a != Act::Panneau && a.montre() {
                 v.push(Command::new(format!("act.{a:?}"), a.nom()).keys(socle::i18n::keys(t)).group(tr!("Actions")));
             }
         }
@@ -1042,7 +1045,7 @@ impl App {
         let saisie = self.r.onglet == Onglet::Reglages && ctx.data(|d| d.get_temp::<usize>(raccourcis::id_editeur())).is_some();
         if saisie != self.suspendus {
             self.suspendus = saisie;
-            if !socle::testmode::enabled() {
+            if !crate::stockage::essai() {
                 if saisie {
                     tray::set_raccourcis(Vec::new(), None);
                 } else {
@@ -1587,7 +1590,7 @@ impl App {
             if ui.checkbox(&mut d, tr!("Démarrer avec Windows")).changed() {
                 self.r.demarrage_windows = d;
                 self.sale = true;
-                if !socle::testmode::enabled() {
+                if !crate::stockage::essai() {
                     tray::autostart(d);
                 }
             }
@@ -1604,12 +1607,13 @@ impl App {
             socle::ui::section_header(ui, pal, tr!("RACCOURCIS GLOBAUX"));
             // éditeur commun (socle) : clic puis touches, conflits avec les autres applis signalés ;
             // pendant la saisie, les raccourcis globaux du Centre sont suspendus (voir `frame`)
-            let mut liste = raccourcis::entrees(&self.r.raccourcis);
+            let montres: Vec<usize> = (0..self.r.raccourcis.len()).filter(|i| self.r.raccourcis[*i].0.montre()).collect();
+            let mut liste = raccourcis::entrees(&montres.iter().map(|i| self.r.raccourcis[*i].clone()).collect::<Vec<_>>());
             if let Some(i) = socle::ui::raccourcis::editeur(ui, pal, raccourcis::id_editeur(), "Control", &mut liste) {
                 let t = liste[i].raccourci.map(|r| r.texte()).unwrap_or_default();
                 match raccourcis::parse(&t) {
                     Some(_) => {
-                        self.r.raccourcis[i].1 = t;
+                        self.r.raccourcis[montres[i]].1 = t;
                         self.sale = true;
                     }
                     None => avis::erreur(tr!("Raccourci invalide : « {k} » (ex. Ctrl+Alt+S)", k = socle::i18n::keys(&t))),
@@ -1729,11 +1733,11 @@ fn barre_teintes(p: &egui::Painter, r: Rect) {
 }
 
 /// Contrat Centre → Bilan : au démarrage, une fois par jour au plus, `Bilan.exe --photo`
-/// (`<Dev>\bilan\dist`, à côté des autres applis), en priorité basse, sans fenêtre, sans
+/// (trouvé par `socle::voisines`), en priorité basse, sans fenêtre, sans
 /// attendre ; seulement si l'exe connaît `--photo` (un ancien Bilan ouvrirait sa fenêtre).
 /// Jamais en mode test (règle n° 0).
 fn photo_bilan() {
-    if cfg!(test) || socle::testmode::enabled() {
+    if crate::stockage::essai() {
         return;
     }
     let _ = std::thread::Builder::new().name("bilan-photo".into()).spawn(|| {
@@ -1743,9 +1747,7 @@ fn photo_bilan() {
         if std::fs::read_to_string(&marque).is_ok_and(|t| t.trim() == jour) {
             return;
         }
-        // Recap (anciennement Bilan) : nouvel exe d'abord, puis l'ancien
-        let Some(dist) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.parent()?.join(r"bilan\dist"))) else { return };
-        let Some(exe) = ["Recap.exe", "Bilan.exe"].iter().map(|n| dist.join(n)).find(|p| p.is_file()) else { return };
+        let Some(exe) = socle::voisines::trouver(&["bilan"], &["Recap.exe", "Bilan.exe"]) else { return };
         if !std::fs::read(&exe).is_ok_and(|b| b.windows(7).any(|w| w == b"--photo")) {
             return;
         }

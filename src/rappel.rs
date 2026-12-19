@@ -138,7 +138,7 @@ fn fenetre() -> HWND {
 
 /// Montre (ou remet à jour) le rappel. Jamais en mode test.
 pub fn montrer(texte: &str, sursis: bool) {
-    if socle::testmode::enabled() {
+    if crate::stockage::essai() {
         return;
     }
     if let Ok(mut t) = TEXTE.lock() {

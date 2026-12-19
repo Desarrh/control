@@ -20,6 +20,8 @@ Control.exe --led <off|on|#RRGGBB|mode:<nom>>
 Control.exe --onglet <accueil|ecran|son|micro|jeu|affichage|energie|led|reglages>
 Control.exe --niveau <jour|soir|nuit|grotte|suivant|+5|-5|20>
 Control.exe --sortie suivante|<nom>   --volume <app|general> <0-100|+5|-5>   --muet <app|general>
+Control.exe --volume premier-plan <0-100|+5|-5>   --muet premier-plan   (l'appli au premier plan)
+Control.exe --hdr <etat|basculer|activer|couper>   (etat : code 0 actif, 1 coupé, 2 aucun écran HDR)
 Control.exe --mode <2560x1440@144|retablir>
 Control.exe --alimentation <nom|retablir>   --veille-dans <minutes>   --veille-fin-video   --annuler-veille
 Control.exe --anti-veille <minutes|non>
@@ -53,6 +55,16 @@ pub fn est_commande(args: &[String]) -> bool {
     premier(args).starts_with("--") && !matches!(premier(args), "--demarrage" | "--onglet")
 }
 
+/// `--volume premier-plan …` : le nom devient celui de l'appli au premier plan.
+fn premier_plan(args: &[String]) -> Vec<String> {
+    let mut v = args.to_vec();
+    if let Some(a) = v.get_mut(1).filter(|a| matches!(a.as_str(), "premier-plan" | "foreground"))
+        && let Some(exe) = crate::tray::exe_premier_plan() {
+            *a = exe;
+        }
+    v
+}
+
 /// Ce que le processus appelant traite seul. `Some((code, texte))` : c'est fait.
 pub fn local(de: Option<&str>, args: &[String], test: bool) -> Option<(i32, String)> {
     let p = premier(args);
@@ -66,12 +78,15 @@ pub fn local(de: Option<&str>, args: &[String], test: bool) -> Option<(i32, Stri
     if p == "--etat" {
         return Some((0, etat(de, test)));
     }
+    if p == "--hdr" {
+        return Some(ecran::hdr::cli(args, &mut *ecran::hdr::ouvrir(test)));
+    }
     if est_son(de, args) {
         return Some(if test {
             son::cli::run(args, &son::audio::Faux::demo(), &son::model::chemin())
         } else {
             match son::audio::wasapi::Wasapi::new() {
-                Ok(w) => son::cli::run(args, &w, &son::model::chemin()),
+                Ok(w) => son::cli::run(&premier_plan(args), &w, &son::model::chemin()),
                 Err(e) => (1, format!("audio indisponible : {e}")),
             }
         });
@@ -100,6 +115,7 @@ fn etat(de: Option<&str>, test: bool) -> String {
                 "centre": centre,
                 "ecran": serde_json::from_str::<serde_json::Value>(&ecran).unwrap_or_default(),
                 "son": son(),
+                "hdr": ecran::hdr::etat(&*ecran::hdr::ouvrir(test)),
                 "batteries": batteries::etat_json(test),
             })
             .to_string()

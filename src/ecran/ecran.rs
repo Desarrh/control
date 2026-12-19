@@ -57,7 +57,7 @@ fn garde() -> PathBuf {
 }
 
 #[cfg(windows)]
-pub use win::{Win, cle_gamma, hdr_actif, urgence};
+pub use win::{Win, cle_gamma, urgence};
 
 #[cfg(windows)]
 mod win {
@@ -321,28 +321,5 @@ mod win {
         let mut n = 4u32;
         let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut d as *mut _ as *mut _, &mut n) };
         (r == 0).then_some(d)
-    }
-
-    /// Un écran est-il en HDR (couleur avancée active) ?
-    pub fn hdr_actif() -> bool {
-        unsafe {
-            let (mut np, mut nm) = (0u32, 0u32);
-            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) != 0 {
-                return false;
-            }
-            let mut p: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); np as usize];
-            let mut m: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); nm as usize];
-            if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, p.as_mut_ptr(), &mut nm, m.as_mut_ptr(), std::ptr::null_mut()) != 0 {
-                return false;
-            }
-            p.iter().take(np as usize).any(|p| {
-                let mut i: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO = std::mem::zeroed();
-                i.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
-                i.header.size = std::mem::size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32;
-                i.header.adapterId = p.targetInfo.adapterId;
-                i.header.id = p.targetInfo.id;
-                DisplayConfigGetDeviceInfo(&mut i.header) == 0 && i.Anonymous.value & 2 != 0
-            })
-        }
     }
 }

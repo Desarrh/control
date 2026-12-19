@@ -26,6 +26,12 @@ pub fn app() -> &'static str {
     NOM.get().copied().unwrap_or(NOUVEAU)
 }
 
+/// Mode test (`SOCLE_TEST=1`) ou tests unitaires : règle n° 0, rien de réel n'est touché, aucune autre
+/// appli n'est lancée.
+pub fn essai() -> bool {
+    cfg!(test) || socle::testmode::enabled()
+}
+
 pub fn dossier() -> PathBuf {
     #[cfg(test)]
     return crate::essai::dossier("");

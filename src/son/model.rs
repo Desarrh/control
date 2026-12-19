@@ -77,7 +77,11 @@ pub fn plier(s: &str) -> String {
 }
 
 /// App désignée par l'utilisateur : clé exacte, puis début, puis contenu (clé ou nom affiché).
+/// Un chemin complet désigne l'app de cet exe (`--volume premier-plan`).
 pub fn trouver_app<'a>(sessions: &'a [Session], q: &str) -> Option<&'a Session> {
+    if q.contains('\\') {
+        return trouver_exe(sessions, q);
+    }
     let q = plier(q.trim().trim_end_matches(".exe"));
     if q.is_empty() {
         return None;
@@ -87,6 +91,28 @@ pub fn trouver_app<'a>(sessions: &'a [Session], q: &str) -> Option<&'a Session> 
         .find(|s| plier(&s.app) == q)
         .or_else(|| sessions.iter().find(|s| plier(&s.app).starts_with(&q) || plier(&s.nom).starts_with(&q)))
         .or_else(|| sessions.iter().find(|s| plier(&s.app).contains(&q) || plier(&s.nom).contains(&q)))
+}
+
+/// App au premier plan, par le chemin de son exe : même exe, sinon une app lancée depuis le même
+/// dossier (Steam : la fenêtre et le son n'ont pas le même exe), celle qui joue d'abord.
+pub fn trouver_exe<'a>(sessions: &'a [Session], exe: &str) -> Option<&'a Session> {
+    let app = crate::son::audio::cle(exe);
+    if let Some(s) = sessions.iter().find(|s| s.app == app) {
+        return Some(s);
+    }
+    let dossier = exe.to_lowercase().rsplit_once('\\')?.0.to_string() + "\\";
+    // `C:\`, `C:\Windows\` : trop large pour dire quelque chose de l'appli
+    if dossier.matches('\\').count() < 3 || dossier.contains(":\\windows\\") {
+        return None;
+    }
+    sessions.iter().filter(|s| s.exe.as_ref().is_some_and(|e| e.to_lowercase().starts_with(&dossier))).max_by_key(|s| s.active)
+}
+
+/// Ce qu'un raccourci fait au volume d'une app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Geste {
+    Pas(f32),
+    Muet,
 }
 
 /// `suivante` : la sortie après celle par défaut (en boucle) ; sinon recherche par nom.
@@ -281,6 +307,18 @@ mod tests {
         assert_eq!(choisir_sortie(&o, "headset").unwrap().id, "casque");
         assert_eq!(choisir_sortie(&o, "realtek").unwrap().id, "enceintes");
         assert_eq!(nom_court("Casque (USB Audio)"), "Casque");
+    }
+
+    #[test]
+    fn app_de_la_fenetre_au_premier_plan() {
+        let s = |app: &str, exe: &str, active| Session { app: app.into(), nom: app.into(), exe: Some(exe.into()), volume: 1.0, muet: false, active };
+        let v = [s("chrome", r"C:\Program Files\Google\Chrome\chrome.exe", true), s("steamwebhelper", r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe", false), s("jeu", r"C:\Program Files (x86)\Steam\steamapps\jeu\jeu.exe", true)];
+        let t = |exe: &str| trouver_exe(&v, exe).map(|s| s.app.as_str());
+        assert_eq!(t(r"C:\Program Files\Google\Chrome\Chrome.exe"), Some("chrome"));
+        assert_eq!(t(r"C:\Program Files (x86)\Steam\steam.exe"), Some("jeu"), "celle qui joue d'abord");
+        assert_eq!(t(r"C:\Windows\explorer.exe"), None);
+        assert_eq!(t(r"C:\truc.exe"), None);
+        assert_eq!(trouver_app(&v, r"C:\x\y\CHROME.exe").map(|s| s.app.as_str()), Some("chrome"));
     }
 
     #[test]

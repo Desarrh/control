@@ -270,14 +270,12 @@ pub mod notifications {
 
 // --- Vigie -------------------------------------------------------------------------------------
 
-/// Lookout à côté des autres apps (`<Dev>\vigie\dist\Lookout.exe`, ou l'ancien `Vigie.exe`). Absente : rien.
+/// Lookout, cherchée à côté de Control ou dans l'installation de Copper (`socle::voisines`). Absente : rien.
 pub fn vigie(avant: bool) {
-    if socle::testmode::enabled() {
+    if crate::stockage::essai() {
         return; // règle n° 0
     }
-    // Lookout (anciennement Vigie) : nouvel exe d'abord, puis l'ancien
-    let Some(dist) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.parent()?.join(r"vigie\dist"))) else { return };
-    let Some(exe) = ["Lookout.exe", "Vigie.exe"].iter().map(|n| dist.join(n)).find(|p| p.is_file()) else { return };
+    let Some(exe) = socle::voisines::trouver(&["vigie"], &["Lookout.exe", "Vigie.exe"]) else { return };
     let _ = std::process::Command::new(exe).arg(if avant { "--avant-jeu" } else { "--apres-jeu" }).spawn();
 }
 

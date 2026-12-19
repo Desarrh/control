@@ -96,7 +96,7 @@ pub fn nom_niveau(n: &str) -> &str {
 
 impl Module {
     pub fn new(ecran: Box<dyn Ecran>, r: Reglages) -> Self {
-        let test = socle::testmode::enabled();
+        let test = crate::stockage::essai();
         let orig = ecran.retro_orig().unwrap_or(100);
         let mut a = Module {
             ecran,
@@ -117,7 +117,7 @@ impl Module {
             refuse: None,
             sale_depuis: None,
             sale: false,
-            hdr: !test && crate::ecran::ecran::hdr_actif(),
+            hdr: crate::ecran::hdr::etat(&*crate::ecran::hdr::ouvrir(test)) == Some(true),
             cle: if test { Some(256) } else { crate::ecran::ecran::cle_gamma() },
             etat_ecrit: String::new(),
             niveau_ecrit: "",
@@ -391,7 +391,7 @@ impl Module {
                 tr!("Transition retardée de {n} min", n = self.r.report)
             }
             Cmd::Noir => {
-                if !socle::testmode::enabled() {
+                if !crate::stockage::essai() {
                     tray::eteindre_ecran();
                 }
                 tr!("Écran éteint : bouge la souris pour le rallumer").into()
