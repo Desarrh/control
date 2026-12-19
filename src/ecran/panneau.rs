@@ -327,6 +327,12 @@ impl Module {
         self.r.niveaux.iter().find(|n| n.etat == f).map(|n| n.nom.clone())
     }
 
+    /// Niveau prévu à cette heure, même si l'utilisateur a choisi autre chose.
+    pub fn niveau_auto(&self) -> Option<String> {
+        let (_, _, c) = etat_auto(&self.r, horloge(), self.orig)?;
+        self.r.niveaux.get(c.vers).map(|n| n.nom.clone())
+    }
+
     /// Position du curseur unique (3 à 200 : luminosité puis rétroéclairage).
     pub fn position(&mut self) -> u8 {
         self.base().position(self.orig)

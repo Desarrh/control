@@ -1,6 +1,6 @@
 [package]
 name = "centre"
-version = "0.16.0"
+version = "0.16.1"
 edition = "2024"
 description = "Control : les réglages du PC en une seule appli (écran, son, micro, jeu, affichage, énergie, LED)"
 license = "GPL-3.0-or-later"
