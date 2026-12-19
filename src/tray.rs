@@ -163,8 +163,8 @@ fn dessiner_icone(px: u32, p: u32) -> Option<image::RgbaImage> {
         let garde = (d - rayon - t / 16.0 + 0.5).clamp(0.0, 1.0);
         let a = v.0[3] as f32 / 255.0 * garde;
         let total = k + a * (1.0 - k);
-        for i in 0..3 {
-            v.0[i] = if total > 0.0 { ((c[i] as f32 * k + v.0[i] as f32 * a * (1.0 - k)) / total).round() as u8 } else { 0 };
+        for (i, c) in c.iter().enumerate() {
+            v.0[i] = if total > 0.0 { ((*c as f32 * k + v.0[i] as f32 * a * (1.0 - k)) / total).round() as u8 } else { 0 };
         }
         v.0[3] = (total * 255.0).round() as u8;
     }

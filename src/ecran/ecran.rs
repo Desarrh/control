@@ -79,6 +79,17 @@ impl Default for Faux {
     }
 }
 
+impl Faux {
+    /// Mode test ; un seul écran avec `CENTRE_ECRANS=1` (captures).
+    pub fn demo() -> Self {
+        let mut f = Faux::default();
+        if std::env::var("CENTRE_ECRANS").is_ok_and(|n| n == "1") {
+            f.ecrans.truncate(1);
+        }
+        f
+    }
+}
+
 impl Ecran for Faux {
     fn ecrans(&self) -> Vec<Vu> {
         self.ecrans.clone()

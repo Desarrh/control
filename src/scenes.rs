@@ -179,8 +179,10 @@ impl Module {
     /// Édition des scènes.
     pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &Choix) {
         let mut sale = false;
+        // capture de test : une scène dépliée (`CENTRE_SCENE=<id>`)
+        let ouverte = crate::stockage::essai().then(|| std::env::var("CENTRE_SCENE").ok()).flatten();
         for (i, s) in self.r.scenes.iter_mut().enumerate() {
-            egui::CollapsingHeader::new(egui::RichText::new(tr!(&s.nom)).size(13.5)).id_salt(("scene", i)).show(ui, |ui| {
+            egui::CollapsingHeader::new(egui::RichText::new(tr!(&s.nom)).size(13.5)).id_salt(("scene", i)).default_open(ouverte.as_ref() == Some(&s.id)).show(ui, |ui| {
                 egui::Grid::new(("grille-scene", i)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     ui.label(egui::RichText::new(tr!("Écran")).color(pal.muted));
                     egui::ComboBox::from_id_salt(("sc-ecran", i)).width(220.0).selected_text(action_nom(&s.ecran)).show_ui(ui, |ui| {

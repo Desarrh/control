@@ -185,6 +185,7 @@ impl Module {
         }
     }
 
+    #[cfg(test)]
     pub fn hdr(&self) -> Option<bool> {
         hdr::etat(&*self.hdr)
     }
@@ -813,7 +814,11 @@ impl Module {
 
     fn dessiner_ecran(&self, ui: &mut Ui, pal: &Colors, v: &Vu, commun: Option<u8>, act: &mut Vec<Act>) {
         ui.horizontal(|ui| {
-            ui.add_sized([180.0, crate::dessin::haut(ui, 24.0)], egui::Label::new(egui::RichText::new(&v.nom).font(crate::dessin::fb(14.0)).color(pal.text)).truncate().halign(egui::Align::Min));
+            let h = crate::dessin::haut(ui, 24.0);
+            ui.allocate_ui_with_layout(vec2(180.0, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_width(180.0);
+                ui.add(egui::Label::new(egui::RichText::new(&v.nom).font(crate::dessin::fb(14.0)).color(pal.text)).truncate());
+            });
             if let Some(i) = self.infos.iter().find(|i| i.id == v.id && i.possible) {
                 let mut oui = i.actif;
                 if ui.checkbox(&mut oui, "HDR").changed() {

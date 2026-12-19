@@ -133,6 +133,20 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Écrans, entrée vidéo, sortie par appli, mini-panneau (0.17, branche `vague3`, accord visuel attendu)
+
+- **Écran par écran** (`EcranReg` : écart, plage min–max), par identifiant Windows de l'écran (`hdr::Info::id`). L'écart déplace l'écran sur le curseur unique, la plage borne son rétroéclairage ; `Rendu::pour` fait le calcul. L'urgence remet les écarts à zéro, pas les plages. `garde.json` est maintenant écrit et effacé par le fil `ddc`, par identifiant (l'ancien format est lu).
+- **Entrée vidéo** (`src/ecran/entree.rs`) : code DDC/CI 0x60. Entrées tirées de la réponse de l'écran (1 s, demandée à la première ouverture de l'onglet Écran ou des Réglages) ; VGA et DVI cachés s'il a du HDMI, du DisplayPort ou de l'USB-C. Avant d'écrire : lire l'entrée actuelle (sinon refus) et la noter dans `entrees-avant.json`. Après : confirmation en 9 s au plus, sinon retour ; un écran qui quitte la liste de Windows a bien changé. Retour aussi par le raccourci (Ctrl+Alt+V), la fin de la scène, l'urgence et `--entree retour`. Pas à la fermeture de Control. Un écran parti du PC n'est plus joignable : son bouton seulement.
+- **HDR** : case par écran, Ctrl+Alt+D, scènes ; remis après un plantage (`a-retablir.json`).
+- **Sortie par appli** (`audio::wasapi::par_app`) : `IAudioPolicyConfigFactory`, non documentée (EarTrumpet, SoundSwitch). Lecture vérifiée sur Windows 11 26100 ; écriture jamais essayée pour de vrai. Choix gardé dans `son.json` (`sorties_apps`) et par Windows ; celui d'une scène passe devant et n'est pas gardé. Les sessions sont lues sur toutes les sorties. `--sortie-app <app> <sortie|defaut>`.
+- **Mini-panneau** : la même fenêtre, petite et en couleur unie (`Runner::mini`), remise au grand format dès qu'elle se ferme. Clic sur l'icône ; le grand panneau par Ctrl+Alt+C, le menu ou « Ouvrir Control ».
+- **Icône** : point rouge (micro coupé), bleu (scène), ambre (anti-veille), dans cet ordre (`tray::Pastille`).
+- **Essais** : `CENTRE_MINI=1`, `CENTRE_SCENE=<id>`, `CENTRE_ECRANS=1`, `CENTRE_PLANCHE=<png>` (icônes), `bash test-data/cap17.sh <exe>`.
+
+### LED au démarrage (v0.16.1)
+
+Luminosité réglée à la main entre deux niveaux : au démarrage, les LED suivent le niveau de l'heure (avant, elles prenaient leur couleur normale, même la nuit).
+
 ### Appli au premier plan, HDR en ligne de commande (v0.16.0)
 
 - **Volume de l'appli au premier plan** : Ctrl+Alt+PgPréc / PgSuiv / Début, `--volume premier-plan +5`, `--muet premier-plan`. Même exe que la fenêtre, sinon une appli du même dossier (Steam) ; l'exe d'une appli du Store est celui de sa fenêtre enfant. Les trois lignes ne sont pas encore dans l'éditeur des réglages ni dans Ctrl+K (`Act::montre`, accord visuel attendu) ; d'ici là elles se changent dans `centre.json`.

@@ -222,7 +222,7 @@ impl App {
         }
         let pal = *hab.palette();
         // règle n° 0 : en mode test, jamais le vrai écran ni le vrai son
-        let ecran_hw: Box<dyn ecran::ecran::Ecran> = if test { Box::new(ecran::ecran::Faux::default()) } else { Box::new(ecran::ecran::Win::new()) };
+        let ecran_hw: Box<dyn ecran::ecran::Ecran> = if test { Box::new(ecran::ecran::Faux::demo()) } else { Box::new(ecran::ecran::Win::new()) };
         let mut re: ecran::model::Reglages = socle::settings::load_from(&ecran::model::chemin());
         re.migrer();
         let audio: Box<dyn son::audio::Audio> = if test {
