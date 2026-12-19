@@ -188,6 +188,11 @@ impl Module {
         self.effectif().0 != Some(Effet::Eteint)
     }
 
+    /// Aucun niveau d'écran connu depuis le démarrage.
+    pub fn sans_niveau(&self) -> bool {
+        self.niveau.is_none()
+    }
+
     /// Niveau de fond de l'écran (nom, s'il tombe juste sur un niveau), puis envoi si l'état
     /// change : en fondu, une étape à la fois. Renvoie le prochain réveil pendant un fondu.
     pub fn tick(&mut self, niveau: Option<&str>) -> Option<Duration> {

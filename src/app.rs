@@ -687,7 +687,9 @@ impl App {
         }
         // LED : suivent le niveau de l'écran, automatique ou choisi (sans profil de jeu ni
         // scène, qui ont leur propre réglage de LED)
-        let n = self.ecran.niveau_de_fond();
+        // (au démarrage, luminosité réglée à la main entre deux niveaux : celui de l'heure, sinon
+        // les LED s'allumeraient en pleine nuit)
+        let n = self.ecran.niveau_de_fond().or_else(|| if self.led.sans_niveau() { self.ecran.niveau_auto() } else { None });
         self.led.fondu = Duration::from_millis(self.ecran.r.fondu_ms as u64);
         if self.renvoi_led.is_some_and(|r| std::time::Instant::now() >= r) {
             self.renvoi_led = None;
@@ -2186,6 +2188,20 @@ mod tests {
         a.urgence();
         a.tick(&egui::Context::default());
         assert_eq!(a.led.effectif().0, a.led.r.normal);
+    }
+
+    /// Relancé la nuit avec une luminosité réglée à la main : les LED restent éteintes.
+    #[test]
+    fn led_eteintes_au_demarrage_de_nuit() {
+        let mut a = app();
+        // quelle que soit l'heure du test, c'est « la nuit » pour les LED
+        a.led.r.ecran = a.ecran.r.niveaux.iter().map(|n| (n.nom.clone(), led::AvecEcran::Eteint)).collect();
+        a.ecran.r.auto.actif = true;
+        // (aucun niveau n'est à 52 %)
+        a.ecran.regler_position(52);
+        assert_eq!(a.ecran.niveau_de_fond(), None);
+        a.tick(&egui::Context::default());
+        assert!(!a.led.allumees());
     }
 
     #[test]
