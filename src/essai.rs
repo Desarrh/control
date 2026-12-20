@@ -30,18 +30,42 @@ fn traductions() {
     assert!(manque.is_empty(), "sans traduction : {manque:#?}");
 }
 
+/// Aucun programme lancé sans `creation_flags` : sans CREATE_NO_WINDOW, une console peut s'ouvrir et
+/// faire sortir l'utilisateur d'un jeu en plein écran.
+#[test]
+fn aucun_lancement_avec_console() {
+    fn voir(d: &std::path::Path, fautes: &mut Vec<String>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                voir(&p, fautes);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let s = std::fs::read_to_string(&p).unwrap();
+                let motif = concat!("process::Comm", "and::new");
+                fautes.extend(s.match_indices(motif).filter(|(i, _)| !s[*i..].split(';').next().unwrap().contains("creation_flags")).map(|(i, _)| format!("{}:{}", p.display(), s[..i].lines().count())));
+            }
+        }
+    }
+    let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut fautes = vec![];
+    voir(&racine.join("src"), &mut fautes);
+    voir(&racine.join("relais"), &mut fautes);
+    assert!(fautes.is_empty(), "{fautes:#?}");
+}
+
 /// Vraie mise à jour, après publication : une copie de cet exe de test, nommée `Control.exe` dans
 /// le dossier `CENTRE_ESSAI_MAJ`, se remplace elle-même par la dernière version publiée.
 /// `cargo test vraie_mise_a_jour -- --ignored`
 #[test]
 #[ignore = "télécharge la version publiée"]
 fn vraie_mise_a_jour() {
+    use std::os::windows::process::CommandExt;
     let d = std::path::PathBuf::from(std::env::var_os("CENTRE_ESSAI_MAJ").expect("CENTRE_ESSAI_MAJ : dossier vide"));
     std::fs::create_dir_all(&d).unwrap();
     let exe = d.join("Control.exe");
     assert!(!exe.exists(), "{} existe déjà", exe.display());
     std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-    let s = std::process::Command::new(&exe).args(["essai::remplacer_cet_exe", "--exact", "--ignored", "--nocapture"]).env("CENTRE_REMPLACER", "1").status().unwrap();
+    let s = std::process::Command::new(&exe).args(["essai::remplacer_cet_exe", "--exact", "--ignored", "--nocapture"]).env("CENTRE_REMPLACER", "1").creation_flags(0x0800_0000).status().unwrap();
     assert!(s.success());
     assert!(d.join("Control.exe.essai").exists(), "la nouvelle version est à l'essai");
 }

@@ -367,8 +367,9 @@ pub fn vigie(avant: bool) {
     if crate::stockage::essai() {
         return; // règle n° 0
     }
+    use std::os::windows::process::CommandExt;
     let Some(exe) = socle::voisines::trouver(&["vigie"], &["Lookout.exe", "Vigie.exe"]) else { return };
-    let _ = std::process::Command::new(exe).arg(if avant { "--avant-jeu" } else { "--apres-jeu" }).spawn();
+    let _ = std::process::Command::new(exe).arg(if avant { "--avant-jeu" } else { "--apres-jeu" }).creation_flags(0x0800_0000).spawn(); // CREATE_NO_WINDOW
 }
 
 #[cfg(test)]
