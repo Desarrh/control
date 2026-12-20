@@ -194,11 +194,13 @@ pub struct Moteur {
     pub actif: Option<Actif>,
     /// le réglage a changé et doit être enregistré
     pub sale: bool,
+    /// apps envoyées par la scène active vers une autre sortie
+    pub routees: Vec<String>,
 }
 
 impl Moteur {
     pub fn new(reglages: Reglages) -> Self {
-        Moteur { reglages, actif: None, sale: false }
+        Moteur { reglages, ..Default::default() }
     }
 
     fn sous_profil(&self, app: &str) -> Option<u8> {
@@ -237,6 +239,8 @@ impl Moteur {
                     && !a.avant.iter().any(|(x, _)| *x == s.app) {
                         a.avant.push((s.app.clone(), None));
                     }
+            } else if s.ailleurs && !self.reglages.sorties_apps.contains_key(&s.app) && !self.routees.contains(&s.app) {
+                // l'app a choisi sa sortie elle-même : son volume là-bas n'est pas le nôtre
             } else if nouvelle {
                 match self.reglages.volumes.get(&s.app) {
                     Some(&m) if m != pct(s.volume) => {
@@ -401,6 +405,24 @@ mod tests {
         }
         m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
         assert_eq!((vol(&f, "opera"), m.reglages.volumes["opera"]), (25, 25));
+    }
+
+    /// Au lancement, une app qui joue d'elle-même ailleurs garde son volume et le nôtre reste noté.
+    #[test]
+    fn app_sur_une_autre_sortie_intouchee() {
+        let f = Faux::demo();
+        f.0.lock().unwrap().sessions[0].ailleurs = true; // discord, 100 %
+        let mut m = Moteur::new(Reglages::default());
+        m.reglages.volumes.insert("discord".into(), 30);
+        let mut vues = vec![];
+        for _ in 0..2 {
+            m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
+        }
+        assert_eq!((vol(&f, "discord"), m.reglages.volumes["discord"]), (100, 30));
+        m.reglages.sorties_apps.insert("discord".into(), "Speakers".into());
+        vues.clear();
+        m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
+        assert_eq!(vol(&f, "discord"), 30, "envoyée par l'utilisateur : son volume la suit");
     }
 
     #[test]

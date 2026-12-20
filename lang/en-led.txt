@@ -8,20 +8,14 @@ AVEC L'ÉCRAN = WITH THE SCREEN
 MOTEUR = ENGINE
 {n} appareils trouvés = {n} devices found
 Relire = Reload
-Demander de nouveau la liste à OpenRGB et à Windows = Ask OpenRGB and Windows for the device list again
 Maintenant : laissées à OpenRGB = Now: left to OpenRGB
 Maintenant : {e} ({p}) = Now: {e} ({p})
-Cette couleur partout = This color everywhere
 Tout éteindre = Turn everything off
 Rallumer = Turn back on
-Ctrl+Alt+L : éteintes jusqu'à ce que vous les rallumiez = Ctrl+Alt+L: off until you turn them back on
 Laisser OpenRGB = Leave to OpenRGB
-Control ne touche plus aux LED (sauf écran, scènes et jeux) et rend leur état d'avant = Control stops touching the LEDs (except for screen levels, scenes and games) and gives back their previous state
 Modes : = Modes:
-Proposé par {n} appareils ; les autres prennent la couleur choisie = Offered by {n} devices; the others take the chosen color
 Zones : {z} = Zones: {z}
 {z} ({n} LED) = {z} ({n} LEDs)
-Mode actuel : {m} = Current mode: {m}
 Comme tout = Same as everything
 Couleur = Color
 Éteint = Off
@@ -32,7 +26,6 @@ Windows ne donne la main qu'à l'appli au premier plan, ou à celle choisie dans
 OpenRGB : serveur SDK 127.0.0.1:{p}, lancé si besoin par la tâche « {t} ». = OpenRGB: SDK server 127.0.0.1:{p}, started when needed by the “{t}” task.
 
 # --- types d'appareils ---
-Éclairage dynamique de Windows = Windows Dynamic Lighting
 Carte mère = Motherboard
 Mémoire = Memory
 Carte graphique = Graphics card
@@ -53,14 +46,12 @@ normal = normal
 jeu au premier plan = game in the foreground
 scène = scene
 écran : {n} = screen: {n}
-{n} appareils, laissés à OpenRGB = {n} devices, left to OpenRGB
 {n} appareils, {e} ({p}) = {n} devices, {e} ({p})
 LED allumées = LEDs on
 LED éteintes = LEDs off
 LED : {e} = LEDs: {e}
 
 # --- commandes ---
-LED : allumer ou éteindre = LEDs: on or off
 LED : laisser OpenRGB = LEDs: leave to OpenRGB
 LED : laissées à OpenRGB = LEDs: left to OpenRGB
 LED : dernière couleur ({c}) = LEDs: last color ({c})
@@ -72,15 +63,9 @@ Il manque l'effet : --led off|on|#RRGGBB|mode:<nom> = Missing effect: --led off|
 # --- connexion ---
 Recherche d'OpenRGB… = Looking for OpenRGB…
 OpenRGB ne répond pas = OpenRGB is not answering
-Connexion à OpenRGB perdue, nouvel essai dans 60 s = Lost the connection to OpenRGB, trying again in 60 s
 OpenRGB lancé, connexion… = OpenRGB started, connecting…
 OpenRGB démarre… = OpenRGB is starting…
-Tâche « {t} » introuvable : OpenRGB n'est pas lancé = Task “{t}” not found: OpenRGB is not running
-OpenRGB indisponible ({e}) : nouvel essai dans 60 s = OpenRGB unavailable ({e}), trying again in 60 s
-OpenRGB trop ancien (il faut la 0.7 ou plus) = OpenRGB is too old (0.7 or later is needed)
 OpenRGB non utilisé en mode test = OpenRGB not used in test mode
-{z} : nombre de LED = {z}: number of LEDs
-Rien n'est branché ? Essayez 8, 16, 32… = Nothing plugged in? Try 8, 16, 32…
 Watercooling AORUS WATERFORCE X (pilote de Control ; ses ventilateurs suivent la pompe) = AORUS WATERFORCE X liquid cooler (Control's own driver; its fans follow the pump)
 Couleur seulement, comme GIGABYTE Control Center. Fermez GIGABYTE Control Center : les deux se disputeraient la pompe. Pris en compte au prochain lancement. = Color only, like GIGABYTE Control Center. Close GIGABYTE Control Center: both would fight over the pump. Applied at the next start.
 

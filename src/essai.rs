@@ -87,3 +87,53 @@ fn passe_cachee_rearme_les_demandes_d_image() {
     ctx.request_repaint();
     assert_eq!(N.load(Relaxed), 1, "réarmé");
 }
+
+/// Captures sans aucune fenêtre (l'utilisateur peut jouer en plein écran) : l'interface est rendue
+/// en mémoire, données inventées. `CENTRE_CAPTURES=<dossier>`.
+#[test]
+#[ignore = "écrit des images"]
+fn captures_sans_fenetre() {
+    use crate::app::{App, HAUTEUR, LARGEUR, MINI, Onglet};
+    use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+    let sortie = std::path::PathBuf::from(std::env::var_os("CENTRE_CAPTURES").expect("CENTRE_CAPTURES : dossier"));
+    let d = dossier("captures");
+    let e = |n: &str, t: &str| std::fs::write(d.join(n), t).unwrap();
+    for langue in ["fr", "en"] {
+        for (nom, onglet, defiler, petite) in [("raccourcis", Onglet::Reglages, 1500.0, false), ("scene", Onglet::Reglages, 2200.0, false), ("presence", Onglet::Energie, 560.0, false), ("energie", Onglet::Energie, 0.0, false), ("micro", Onglet::Micro, 0.0, false), ("accueil-etroit", Onglet::Accueil, 0.0, true), ("mini", Onglet::Accueil, 0.0, false)] {
+            e("centre.json", r#"{"maj":{"auto":false},"apparence":{"theme":"sombre","fond":{"source":{"type":"uni"}}}}"#);
+            e("ecran.json", r#"{"entree_raccourci":{"ecran":"faux-1","code":17},"auto":{"actif":false},"manuel":{"retro":60,"lum":1.0,"teinte":"Neutre","zero_bleu":false}}"#);
+            e("scenes.json", r#"{"scenes":[{"id":"film","nom":"Film","hdr":true,"entree":{"ecran":"faux-1","code":17},"sortie":"Speakers","sorties_apps":[["discord","Headset"],["opera","Speakers"]],"notifications":true}]}"#);
+            // SAFETY : ce test est lancé seul
+            unsafe { std::env::set_var("CENTRE_SCENE", if nom == "scene" { "film" } else { "" }) };
+            let ctx = egui::Context::default();
+            let mut a = App::new(&ctx, true);
+            socle::i18n::init(&crate::LANGUES, langue);
+            a.r.onglet = onglet;
+            a.defiler = (defiler > 0.0).then_some(defiler);
+            a.visible = true;
+            let mini = nom == "mini";
+            let z = crate::dessin::ZOOM * if petite { 0.66 } else { 1.0 };
+            let pts = if mini { egui::vec2(MINI, a.mini_hauteur()) } else { egui::vec2(LARGEUR, HAUTEUR) / crate::dessin::ZOOM };
+            let (w, h) = ((pts.x * z) as usize, (pts.y * z) as usize);
+            ctx.set_zoom_factor(z);
+            let mut r = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+            let mut buf = vec![0u32; w * h];
+            for i in 0..12 {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, pts)), time: Some(i as f64 * 0.1), focused: true, ..Default::default() };
+                let out = ctx.run_ui(raw, |ui| if mini { a.mini(ui) } else { a.frame(ui) });
+                let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+                if mini {
+                    let c = a.pal.popup;
+                    buf.fill(u32::from_be_bytes([0, c.r(), c.g(), c.b()]));
+                } else {
+                    a.hab.composer(&ctx, &mut buf, w, h);
+                }
+                r.render(&mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut buf), w, h), &prims, &out.textures_delta, out.pixels_per_point);
+                let mut t = out.textures_delta;
+                t.clear();
+            }
+            let rgb: Vec<u8> = buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+            image::save_buffer(sortie.join(format!("control-{nom}-{langue}.png")), &rgb, w as u32, h as u32, image::ColorType::Rgb8).unwrap();
+        }
+    }
+}

@@ -345,7 +345,7 @@ impl Module {
         let pas = if depuis >= self.r.insister_apres { self.r.rappel[1] } else { self.r.rappel[0] };
         self.soir.prochain = depuis + pas.max(1);
         let (_, h, m) = self.sys.local();
-        let texte = tr!("Il est {h}:{m} — {s} de sommeil avant le réveil", h = h, m = format!("{m:02}"), s = format!("{} h {:02}", sommeil / 60, sommeil % 60));
+        let texte = tr!("{h}:{m} · {s} de sommeil", h = h, m = format!("{m:02}"), s = format!("{} h {:02}", sommeil / 60, sommeil % 60));
         Some(if self.sys.plein_ecran() { Action::RappelHud(texte) } else { Action::Rappel(texte, self.soir.sursis_pris < self.r.sursis) })
     }
 
@@ -420,7 +420,7 @@ impl Module {
     pub fn ui_micro(&mut self, ui: &mut egui::Ui) -> bool {
         let mut c = false;
         crate::dessin::section(ui, |ui| {
-            c = ui.checkbox(&mut self.r.absent_micro, tr!("Couper le micro quand je m'absente")).on_hover_text(tr!("Quand on ne touche plus au PC ou qu'on le verrouille ; rétabli au retour")).changed();
+            c = ui.checkbox(&mut self.r.absent_micro, tr!("Couper en mon absence")).on_hover_text(tr!("Rétabli au retour")).changed();
         });
         self.sale |= c;
         c
@@ -449,7 +449,7 @@ impl Module {
         };
         crate::dessin::section(ui, |_| ());
         socle::ui::section_header(ui, pal, tr!("JE REVIENS"));
-        sale |= ui.checkbox(&mut r.absent, tr!("Actif")).on_hover_text(tr!("Quand je quitte le PC (verrouillage ou inactivité), mettre en pause et baisser")).changed();
+        sale |= ui.checkbox(&mut r.absent, tr!("Actif")).on_hover_text(tr!("Pause en mon absence")).changed();
         ui.horizontal(|ui| {
             ui.label(tr!("Absent après"));
             sale |= ui.add(egui::DragValue::new(&mut r.inactivite_min).range(1..=120).suffix(" min")).changed();
@@ -459,26 +459,26 @@ impl Module {
         ui.horizontal_wrapped(|ui| {
             sale |= ui.checkbox(&mut r.absent_medias, tr!("Pause des médias")).changed();
             sale |= ui.checkbox(&mut r.absent_led, tr!("LED tamisées")).changed();
-            sale |= ui.checkbox(&mut r.absent_micro, tr!("Micro coupé")).on_hover_text(tr!("Aussi dans l'onglet Micro")).changed();
+            sale |= ui.checkbox(&mut r.absent_micro, tr!("Micro coupé")).on_hover_text(tr!("Onglet Micro")).changed();
         });
         crate::dessin::section(ui, |_| ());
         socle::ui::section_header(ui, pal, tr!("CALCUL D'IA"));
-        sale |= ui.checkbox(&mut r.ia_auto, tr!("Automatique")).on_hover_text(tr!("Scène IA automatique quand je suis absent et qu'une IA charge le GPU")).changed();
+        sale |= ui.checkbox(&mut r.ia_auto, tr!("Automatique")).on_hover_text(tr!("Scène IA automatique")).changed();
         ui.horizontal(|ui| {
             ui.label(tr!("Seuil"));
             sale |= ui.add(egui::DragValue::new(&mut r.ia_seuil).range(5..=100).suffix(" %")).changed();
         });
-        ui.label(muet(tr!("Programmes d'IA"))).on_hover_text(tr!("Priorité au-dessus de la normale"));
+        ui.label(muet(tr!("Programmes d'IA"))).on_hover_text(tr!("Priorité haute"));
         sale |= liste(ui, &mut r.ia_exes, "ia-exes");
-        ui.label(muet(tr!("Priorité basse"))).on_hover_text(tr!("Applis passées en priorité basse pendant le calcul"));
+        ui.label(muet(tr!("Priorité basse"))).on_hover_text(tr!("Pendant le calcul"));
         sale |= liste(ui, &mut r.ia_basses, "ia-basses");
         crate::dessin::section(ui, |_| ());
         socle::ui::section_header(ui, pal, tr!("RITUEL DU SOIR"));
-        sale |= ui.checkbox(&mut r.soir, tr!("Rappels")).on_hover_text(tr!("Me rappeler l'heure à partir de l'heure du coucher")).changed();
+        sale |= ui.checkbox(&mut r.soir, tr!("Rappels")).on_hover_text(tr!("Rappel du coucher")).changed();
         egui::Grid::new("soir").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label("");
             ui.label(egui::RichText::new(tr!("Semaine")).color(pal.muted));
-            ui.label(egui::RichText::new(tr!("Vendredi et samedi")).color(pal.muted));
+            ui.label(egui::RichText::new(tr!("Ven. et sam.")).color(pal.muted));
             ui.end_row();
             for (nom, v) in [(tr!("Actif"), None), (tr!("Coucher"), Some(0)), (tr!("Réveil"), Some(1))] {
                 ui.label(nom);
@@ -494,7 +494,7 @@ impl Module {
                             };
                             if rep.lost_focus() {
                                 if minutes(champ).is_none() {
-                                    crate::avis::erreur(tr!("Heure invalide : {h} (ex. 23:30)", h = champ.clone()));
+                                    crate::avis::erreur(tr!("Heure invalide : {h}", h = champ.clone()));
                                 }
                                 sale = true;
                             }
@@ -513,12 +513,12 @@ impl Module {
             sale |= ui.add(egui::DragValue::new(&mut r.insister_apres).range(0..=240).suffix(" min")).changed();
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label(tr!("« Encore 10 min » possibles"));
+            ui.label(tr!("Sursis de 10 min"));
             sale |= ui.add(egui::DragValue::new(&mut r.sursis).range(0..=5)).changed();
-            ui.label(tr!("Baisse de l'écran à chaque rappel"));
+            ui.label(tr!("Écran plus sombre de"));
             sale |= ui.add(egui::DragValue::new(&mut r.baisse).range(0..=20)).changed();
         });
-        ui.label(muet(tr!("Applis fermées par le rituel :")));
+        ui.label(muet(tr!("Applis à fermer")));
         sale |= liste(ui, &mut r.fermer, "soir-fermer");
         if sale {
             self.sale = true;

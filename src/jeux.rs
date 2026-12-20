@@ -201,7 +201,7 @@ impl Module {
                             f.exe = cle(f.exe.trim());
                             sale = true;
                         }
-                        if icons::button(ui, Icon::Trash, 22.0, Look::tool(pal), tr!("Supprimer la fiche")).clicked() {
+                        if icons::button(ui, Icon::Trash, 22.0, Look::tool(pal), tr!("Supprimer")).clicked() {
                             suppr = Some(i);
                         }
                     });
@@ -216,7 +216,7 @@ impl Module {
                                 sale |= ui.selectable_value(&mut f.ecran, c, n).changed();
                             }
                         });
-                        sale |= ui.checkbox(&mut f.plein_ecran, tr!("seulement en plein écran")).changed();
+                        sale |= ui.checkbox(&mut f.plein_ecran, tr!("plein écran seul")).changed();
                     });
                     ui.end_row();
                     ui.label(egui::RichText::new(tr!("Volumes")).color(pal.muted));
@@ -247,7 +247,7 @@ impl Module {
             sale = true;
         }
         let dernier = if self.dernier.is_empty() { String::new() } else { format!(" ({})", self.dernier) };
-        if ui.button(tr!("+ Ajouter le jeu d'avant{d}", d = dernier)).on_hover_text(tr!("La dernière app passée au premier plan")).clicked() {
+        if ui.button(tr!("+ Dernier jeu{d}", d = dernier)).on_hover_text(tr!("Dernière appli au premier plan")).clicked() {
             let exe = self.dernier.clone();
             self.r.fiches.push(Fiche { exe, ..Default::default() });
             sale = true;

@@ -213,7 +213,7 @@ impl Fil {
                 }
                 Some(Msg::Perdu(g)) if g == self.generation => {
                     self.cnx = None;
-                    self.message = socle::tr!("Connexion à OpenRGB perdue, nouvel essai dans 60 s").into();
+                    self.message = socle::tr!("OpenRGB perdu").into();
                 }
                 Some(Msg::Liste(g)) if g == self.generation => {
                     self.envoye.clear();
@@ -265,9 +265,9 @@ impl Fil {
                     (Suite::Lancer, Some(t)) => {
                         self.tache_lancee = Some(Instant::now());
                         self.court = Some(Instant::now() + Duration::from_secs(90));
-                        self.message = if lancer_tache(&t) { socle::tr!("OpenRGB lancé, connexion…").into() } else { socle::tr!("Tâche « {t} » introuvable : OpenRGB n'est pas lancé", t = t) };
+                        self.message = if lancer_tache(&t) { socle::tr!("OpenRGB lancé, connexion…").into() } else { socle::tr!("Tâche « {t} » introuvable", t = t) };
                     }
-                    _ => self.message = socle::tr!("OpenRGB indisponible ({e}) : nouvel essai dans 60 s", e = e),
+                    _ => self.message = socle::tr!("OpenRGB indisponible ({e})", e = e),
                 }
             }
         }
@@ -309,7 +309,7 @@ impl Fil {
         let mut c = Cnx { s, rep, appareils: vec![] };
         let v = c.demander(0, sdk::VERSION, &sdk::PROTO.to_le_bytes())?;
         if v.get(..4).is_none_or(|v| u32::from_le_bytes(v.try_into().unwrap()) < sdk::PROTO) {
-            return Err(socle::tr!("OpenRGB trop ancien (il faut la 0.7 ou plus)").into());
+            return Err(socle::tr!("OpenRGB trop ancien (0.7 ou plus)").into());
         }
         sdk::ecrire(&mut c.s, 0, sdk::NOM_CLIENT, b"Control\0").map_err(|e| e.to_string())?;
         c.relire()?;

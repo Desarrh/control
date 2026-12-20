@@ -95,7 +95,7 @@ pub fn horloge() -> Horloge {
 }
 
 fn texte_position(p: u8) -> String {
-    if p > 100 { tr!("Rétroéclairage {p} %", p = p - 100) } else { tr!("Luminosité {p} % (rétroéclairage au minimum)", p = p) }
+    if p > 100 { tr!("Rétroéclairage {p} %", p = p - 100) } else { tr!("Luminosité {p} %", p = p) }
 }
 
 /// Nom d'un niveau dans la langue affichée (les noms enregistrés restent en français).
@@ -232,7 +232,7 @@ impl Module {
 
     /// Raccourci : l'entrée choisie, puis celle d'avant.
     pub fn entree_raccourci(&mut self) -> String {
-        let Some(e) = self.r.entree_raccourci.clone() else { return tr!("Choisissez d'abord l'entrée du raccourci (onglet Écran)").into() };
+        let Some(e) = self.r.entree_raccourci.clone() else { return tr!("Entrée du raccourci à choisir").into() };
         self.ecran.entree(&e.ecran, Voulu::Bascule(e.code));
         String::new()
     }
@@ -348,7 +348,7 @@ impl Module {
         if v != self.voie {
             self.voie = v;
             if v == Voie::Echec {
-                avis::erreur(tr!("Impossible de régler l'écran"));
+                avis::erreur(tr!("Écran non réglable"));
             }
         }
     }
@@ -527,7 +527,7 @@ impl Module {
         if let Some(r) = self.voulu {
             self.envoyer(r);
         }
-        tr!("Écran remis à la normale").into()
+        tr!("Écran normal").into()
     }
 
     pub fn commande(&mut self, c: Cmd) -> String {
@@ -535,7 +535,7 @@ impl Module {
             Cmd::Pause => {
                 self.pause_fin = Some(Instant::now() + Duration::from_secs(60));
                 self.appliquer();
-                tr!("Pause d'une minute").into()
+                tr!("Pause 1 min").into()
             }
             Cmd::Report => {
                 let h = horloge();
@@ -544,13 +544,13 @@ impl Module {
                 self.r.manuel = None;
                 self.marquer();
                 self.appliquer();
-                tr!("Transition retardée de {n} min", n = self.r.report)
+                tr!("Retardé de {n} min", n = self.r.report)
             }
             Cmd::Noir => {
                 if !crate::stockage::essai() {
                     tray::eteindre_ecran();
                 }
-                tr!("Écran éteint : bouge la souris pour le rallumer").into()
+                tr!("Écran éteint").into()
             }
         }
     }
@@ -667,10 +667,10 @@ impl Module {
     fn statut(&self) -> Option<(&'static str, bool)> {
         Some(match self.voie {
             Voie::Gamma => return None,
-            Voie::Echec => (tr!("Réglage de l'écran impossible"), true),
-            Voie::Loupe if self.infos.iter().any(|i| i.actif) => (tr!("HDR actif : teinte par la loupe Windows (sans effet en plein écran exclusif)"), false),
-            Voie::Loupe if self.cle == Some(256) => (tr!("Clé gamma posée : rouvre ta session Windows pour un réglage plus fin et actif en jeu"), false),
-            Voie::Loupe => (tr!("Clé GdiIcmGammaRange absente : repli sur la loupe Windows (sans effet en plein écran exclusif)"), false),
+            Voie::Echec => (tr!("Écran non réglable"), true),
+            Voie::Loupe if self.infos.iter().any(|i| i.actif) => (tr!("HDR : mode loupe"), false),
+            Voie::Loupe if self.cle == Some(256) => (tr!("Session Windows à rouvrir"), false),
+            Voie::Loupe => (tr!("Mode loupe"), false),
         })
     }
 
@@ -680,9 +680,9 @@ impl Module {
         v.extend([
             ("ecran.report".into(), tr!("Écran : encore 15 min").into()),
             ("ecran.pause".into(), tr!("Écran : pause 1 min").into()),
-            ("ecran.noir".into(), tr!("Écran : noir pur (écran éteint)").into()),
+            ("ecran.noir".into(), tr!("Écran : éteindre").into()),
         ]);
-        v.extend(self.entrees().into_iter().enumerate().map(|(i, (_, n))| (format!("ecran.e{i}"), tr!("Entrée vidéo : {e}", e = n))));
+        v.extend(self.entrees().into_iter().enumerate().map(|(i, (_, n))| (format!("ecran.e{i}"), tr!("Entrée : {e}", e = n))));
         v
     }
 
@@ -769,13 +769,13 @@ impl Module {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button(tr!("+15 min")).on_hover_text(tr!("Retarde la prochaine bascule automatique")).clicked() {
+            if ui.button(tr!("+15 min")).on_hover_text(tr!("Retarder la bascule")).clicked() {
                 act.push(Act::Cmd(Cmd::Report));
             }
-            if ui.button(tr!("Pause 1 min")).on_hover_text(tr!("Couleurs normales une minute, pour juger une image")).clicked() {
+            if ui.button(tr!("Pause 1 min")).on_hover_text(tr!("Couleurs normales")).clicked() {
                 act.push(Act::Cmd(Cmd::Pause));
             }
-            if ui.button(tr!("Noir pur")).on_hover_text(tr!("Éteint l'écran ; la souris le rallume")).clicked() {
+            if ui.button(tr!("Noir pur")).on_hover_text(tr!("Éteindre l'écran")).clicked() {
                 act.push(Act::Cmd(Cmd::Noir));
             }
         });
@@ -796,7 +796,7 @@ impl Module {
         let entrees = self.entrees();
         if entrees.len() > 1 {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(tr!("Entrée du raccourci")).color(pal.muted)).on_hover_text(tr!("Le raccourci y va, puis revient à l'entrée d'avant"));
+                ui.label(egui::RichText::new(tr!("Raccourci")).color(pal.muted)).on_hover_text(tr!("Aller, puis retour"));
                 let choix = &mut self.r.entree_raccourci;
                 let actuel = entrees.iter().find(|(e, _)| Some(e) == choix.as_ref()).map_or(tr!("Aucune"), |(_, n)| n.as_str());
                 egui::ComboBox::from_id_salt("entree-raccourci").width(220.0).selected_text(actuel).show_ui(ui, |ui| {
@@ -838,7 +838,7 @@ impl Module {
                 ui.add_sized([44.0, 20.0], egui::Label::new(egui::RichText::new(format!("{} %", if p > 100.0 { p as u8 - 100 } else { p as u8 })).color(pal.muted)));
                 if retro {
                     let mut n = reg;
-                    ui.label(egui::RichText::new(tr!("Plage")).color(pal.muted)).on_hover_text(tr!("Rétroéclairage de cet écran quand le curseur commun est tout en bas, puis tout en haut : pour que deux modèles différents éclairent pareil"));
+                    ui.label(egui::RichText::new(tr!("Plage")).color(pal.muted)).on_hover_text(tr!("Rétroéclairage le plus bas et le plus haut"));
                     let a = ui.add(egui::DragValue::new(&mut n.min).range(0..=reg.max.saturating_sub(10)).suffix(" %")).changed();
                     ui.label(egui::RichText::new("–").color(pal.muted));
                     let b = ui.add(egui::DragValue::new(&mut n.max).range(reg.min + 10..=100).suffix(" %")).changed();
@@ -900,12 +900,12 @@ impl Module {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tr!("Transition")).color(pal.muted));
             sale |= ui.add(egui::DragValue::new(&mut a.transition_min).range(0..=120).suffix(" min")).changed();
-            sale |= ui.checkbox(&mut a.tardif, tr!("Après minuit")).on_hover_text(tr!("Encore plus sombre après minuit")).changed();
+            sale |= ui.checkbox(&mut a.tardif, tr!("Après minuit")).on_hover_text(tr!("Encore plus sombre")).changed();
         });
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tr!("Fondu")).color(pal.muted));
             let mut s = self.r.fondu_ms as f32 / 1000.0;
-            if ui.add(egui::DragValue::new(&mut s).range(0.0..=5.0).speed(0.05).fixed_decimals(1).suffix(" s")).on_hover_text(tr!("Passage doux d'un niveau, d'une scène ou d'une couleur des LED à l'autre (0 : immédiat). L'urgence reste immédiate.")).changed() {
+            if ui.add(egui::DragValue::new(&mut s).range(0.0..=5.0).speed(0.05).fixed_decimals(1).suffix(" s")).on_hover_text(tr!("0 : immédiat")).changed() {
                 self.r.fondu_ms = (s * 1000.0).round() as u32;
                 sale = true;
             }

@@ -161,7 +161,7 @@ fn ancienne(date: Option<u64>, now: u64) -> bool {
 fn age(date: Option<u64>, now: u64) -> Option<String> {
     let Some(d) = date else { return Some(tr!("date inconnue").into()) };
     let h = now.saturating_sub(d) / 3600;
-    ancienne(date, now).then(|| if h < 48 { tr!("relevé il y a {n} h", n = h) } else { tr!("relevé il y a {n} j", n = h / 24) })
+    ancienne(date, now).then(|| if h < 48 { tr!("il y a {n} h", n = h) } else { tr!("il y a {n} j", n = h / 24) })
 }
 
 fn maintenant() -> u64 {
@@ -276,7 +276,7 @@ impl Module {
                 let val = galley(t, crate::dessin::fb(13.0), c, 100.0);
                 let l = 14.0 + 18.0 + 8.0 + nom.size().x + 8.0 + val.size().x + if vieux.is_some() { 20.0 } else { 0.0 } + 14.0;
                 let bulle = match (a.charge, &vieux) {
-                    (None, _) => tr!("{nom} : batterie non communiquée", nom = a.nom),
+                    (None, _) => tr!("{nom} : inconnue", nom = a.nom),
                     (Some(c), None) => format!("{} · {}", a.nom, c.texte()),
                     (Some(c), Some(v)) => format!("{} · {} · {v}", a.nom, c.texte()),
                 };
@@ -342,9 +342,9 @@ impl Module {
             }
         }
         if vide {
-            ui.label(RichText::new(tr!("Aucun appareil Bluetooth connecté")).color(p.muted));
+            ui.label(RichText::new(tr!("Aucun appareil")).color(p.muted));
         }
-        if ui.checkbox(&mut self.r.alerte, tr!("Prévenir sous {n} %", n = BAS)).on_hover_text(tr!("Une fois par décharge, jamais en jeu ni en plein écran")).changed() {
+        if ui.checkbox(&mut self.r.alerte, tr!("Prévenir sous {n} %", n = BAS)).on_hover_text(tr!("Jamais en jeu")).changed() {
             self.sale = true;
         }
     }
@@ -457,8 +457,8 @@ mod tests {
         assert_eq!(r.date("a"), Some(T + 375));
         assert_eq!(age(r.date("a"), T + 400), None);
         // sept heures sans changement
-        assert_eq!(age(r.date("a"), T + 375 + 7 * 3600).as_deref(), Some("relevé il y a 7 h"));
-        assert_eq!(age(r.date("a"), T + 375 + 72 * 3600).as_deref(), Some("relevé il y a 3 j"));
+        assert_eq!(age(r.date("a"), T + 375 + 7 * 3600).as_deref(), Some("il y a 7 h"));
+        assert_eq!(age(r.date("a"), T + 375 + 72 * 3600).as_deref(), Some("il y a 3 j"));
         assert_eq!(age(None, T).as_deref(), Some("date inconnue"));
         // changé pendant que Control était fermé : quand ? on ne sait pas
         r.suivre(&[ap("a", true, pct(60))], T + 100_000);

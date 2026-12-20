@@ -116,6 +116,7 @@ impl Module {
     /// Sorties par app d'une scène (vide : fin de la scène). Rien n'est mémorisé.
     pub fn sorties_scene(&mut self, v: Vec<(String, String)>) {
         let avant = std::mem::replace(&mut self.scene, v);
+        self.moteur.routees = self.scene.iter().map(|(a, _)| a.clone()).collect();
         self.rafraichir();
         let touchees: Vec<String> = avant.iter().chain(&self.scene).map(|(a, _)| a.clone()).collect();
         for s in self.sessions.iter().filter(|s| touchees.contains(&s.app)) {
@@ -199,7 +200,7 @@ impl Module {
     pub fn premier_plan_volume(&mut self, exe: &str, g: Geste) -> String {
         self.rafraichir();
         let Some(s) = trouver_exe(&self.sessions, exe).cloned() else {
-            return tr!("{app} : aucun son à régler", app = crate::son::audio::cle(exe));
+            return tr!("{app} : aucun son", app = crate::son::audio::cle(exe));
         };
         let muet = if g == Geste::Muet { !s.muet } else { s.muet && !matches!(g, Geste::Pas(d) if d > 0.0) };
         if muet != s.muet {
@@ -217,7 +218,7 @@ impl Module {
     pub fn sortie_suivante(&mut self) -> String {
         let sorties = self.audio.sorties().unwrap_or_default();
         let Some(s) = choisir_sortie(&sorties, "suivante").cloned() else {
-            return tr!("Une seule sortie audio").into();
+            return tr!("Une seule sortie").into();
         };
         self.choisir_sortie(&s)
     }
@@ -328,7 +329,7 @@ impl Module {
             }
         }
         if self.sorties.is_empty() {
-            ui.label(egui::RichText::new(tr!("Aucune sortie audio active")).color(pal.muted));
+            ui.label(egui::RichText::new(tr!("Aucune")).color(pal.muted));
         }
         ui.add_space(8.0);
         let (g, gm) = self.general;
@@ -343,7 +344,7 @@ impl Module {
         crate::dessin::section(ui, |ui| {
         socle::ui::section_header(ui, pal, tr!("APPLICATIONS"));
         if self.sessions.is_empty() {
-            ui.label(egui::RichText::new(tr!("Aucune app ne joue de son")).color(pal.muted));
+            ui.label(egui::RichText::new(tr!("Aucune")).color(pal.muted));
         }
         let sessions = self.sessions.clone();
         for s in &sessions {
@@ -376,7 +377,7 @@ impl Module {
         let mut change = false;
         ui.horizontal(|ui| {
             for (lbl, champ, id) in [(tr!("Prioritaire"), &mut r.prioritaire, "prio"), (tr!("Repli"), &mut r.repli, "repli")] {
-                ui.label(egui::RichText::new(lbl).color(pal.muted)).on_hover_text(tr!("Prioritaire branchée : le son passe dessus ; sinon, repli"));
+                ui.label(egui::RichText::new(lbl).color(pal.muted)).on_hover_text(tr!("Dès qu'elle est branchée"));
                 egui::ComboBox::from_id_salt(id).width(200.0).selected_text(if champ.is_empty() { tr!("Aucune") } else { champ.as_str() }).show_ui(ui, |ui| {
                     change |= ui.selectable_value(champ, String::new(), tr!("Aucune")).changed();
                     for n in &noms {
@@ -530,7 +531,7 @@ mod tests {
         assert_eq!(m.premier_plan_volume(exe, Geste::Pas(-0.05)), "Star Racer · muet", "baisser ne rétablit pas le son");
         assert_eq!(m.premier_plan_volume(exe, Geste::Pas(0.05)), "Star Racer · 85 %", "monter, si");
         assert_eq!(m.moteur.reglages.volumes.get("valorant"), Some(&85), "mémorisé");
-        assert_eq!(m.premier_plan_volume(r"C:\x\notepad.exe", Geste::Muet), "notepad : aucun son à régler");
+        assert_eq!(m.premier_plan_volume(r"C:\x\notepad.exe", Geste::Muet), "notepad : aucun son");
     }
 
     #[test]

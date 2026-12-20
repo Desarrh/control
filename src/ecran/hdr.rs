@@ -99,7 +99,7 @@ impl Hdr for Win {
         let c = p.iter().find(|c| win::info(c).id == id).ok_or_else(|| tr!("Écran débranché").to_string())?;
         match win::regler(c, oui) {
             0 => Ok(()),
-            e => Err(tr!("HDR refusé par Windows (code {c})", c = e)),
+            e => Err(tr!("HDR refusé ({c})", c = e)),
         }
     }
 }

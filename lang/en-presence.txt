@@ -2,7 +2,6 @@
 
 # --- Je reviens ---
 JE REVIENS = BE RIGHT BACK
-Quand je quitte le PC (verrouillage ou inactivité), mettre en pause et baisser = When I leave the PC (locked or idle), pause and dim
 Absent après = Away after
 sans clavier ni souris ; écran éteint après = without keyboard or mouse; screen off after
 Pause des médias = Pause media
@@ -12,47 +11,30 @@ absent = away
 
 # --- calcul d'IA ---
 CALCUL D'IA = AI WORKLOAD
-Scène IA automatique quand je suis absent et qu'une IA charge le GPU = Automatic AI scene when I am away and an AI is loading the GPU
 Seuil = Threshold
 Programmes d'IA (priorité au-dessus de la normale) : = AI programs (above normal priority):
 Applis passées en priorité basse pendant le calcul : = Apps set to low priority during the workload:
 Limites de puissance et fréquences du GPU : jamais touchées. = GPU power limits and clocks: never touched.
-Calcul d'IA terminé, après {d} = AI workload finished, after {d}
 calcul d'IA = AI workload
 Mode IA = AI mode
-Priorité aux IA = Priority to AI
 Jamais de veille = Never sleep
 Écran éteint = Screen off
 
 # --- rituel du soir ---
 RITUEL DU SOIR = BEDTIME RITUAL
-Me rappeler l'heure à partir de l'heure du coucher = Remind me of the time from bedtime on
 Semaine = Weekdays
-Vendredi et samedi = Friday and Saturday
+Ven. et sam. = Fri and Sat
 Coucher = Bedtime
 Réveil = Wake-up
-Heure invalide : {h} (ex. 23:30) = Invalid time: {h} (e.g. 23:30)
 Rappel toutes les = Remind every
 puis toutes les = then every
 après = after
-« Encore 10 min » possibles = “10 more minutes” allowed
-Baisse de l'écran à chaque rappel = Screen dimming at each reminder
-Applis fermées par le rituel : = Apps closed by the ritual:
-Il est {h}:{m} — {s} de sommeil avant le réveil = It is {h}:{m} — {s} of sleep before waking up
 Encore 10 min = 10 more minutes
-Plus de sursis ce soir = No more delays tonight
 Rituel du soir = Bedtime ritual
-Rituel du soir : bonne nuit = Bedtime ritual: good night
-Rituel du soir déjà lancé = Bedtime ritual already started
-Veille à la fin de la vidéo = Sleep when the video ends
-Fermer les applis du soir = Close the evening apps
 soirée = evening
 IA = AI
 
 # --- 0.7 : micro pendant l'absence ---
-Aussi dans l'onglet Micro = Also in the Mic tab
-Couper le micro quand je m'absente = Mute the mic when I step away
-Quand on ne touche plus au PC ou qu'on le verrouille ; rétabli au retour = When the PC is left untouched or locked; restored on return
 absence = away
 retour d'absence = back from away
 calcul d'IA fini = AI job finished

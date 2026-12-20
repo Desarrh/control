@@ -118,8 +118,8 @@ impl Module {
         ui.add_space(4.0);
         let e = &mut r.elements;
         for (b, nom) in [
-            (&mut e.images, tr!("Images par seconde")),
-            (&mut e.temps_image, tr!("Temps d'image et 1 % bas")),
+            (&mut e.images, tr!("FPS")),
+            (&mut e.temps_image, tr!("Temps d'image, 1 % bas")),
             (&mut e.gpu, tr!("GPU")),
             (&mut e.cpu, tr!("CPU")),
             (&mut e.ram, tr!("RAM")),
@@ -132,7 +132,7 @@ impl Module {
             ui.label(tr!("Hôte du ping"));
             s |= ui.add(egui::TextEdit::singleline(&mut r.hote_ping).desired_width(180.0)).changed();
         });
-        s |= ui.checkbox(&mut r.plein_ecran, tr!("Plein écran fenêtré")).on_hover_text(tr!("Aussi sur tout exe en plein écran fenêtré")).changed();
+        s |= ui.checkbox(&mut r.plein_ecran, tr!("Plein écran")).on_hover_text(tr!("Toutes les applis plein écran")).changed();
 
         ui.add_space(4.0);
         ui.label(RichText::new(tr!("Jamais sur")).color(pal.muted).size(12.5)).on_hover_text(tr!("Un exe par ligne"));
@@ -149,8 +149,8 @@ impl Module {
 
         // Indication discrète : sans droits, pas d'images par seconde.
         let info = match etw::etat() {
-            etw::Etat::Refuse => Some(tr!("Images par seconde : droits insuffisants").to_string()),
-            etw::Etat::Erreur(c) => Some(tr!("Images par seconde indisponibles (ETW, erreur {c}).", c = c)),
+            etw::Etat::Refuse => Some(tr!("FPS : droits manquants").to_string()),
+            etw::Etat::Erreur(c) => Some(tr!("FPS indisponibles ({c})", c = c)),
             _ => None,
         };
         if let Some(i) = info {
@@ -158,7 +158,7 @@ impl Module {
         }
         let gpu = overlay::source_gpu();
         if !gpu.is_empty() {
-            ui.label(RichText::new(tr!("Source GPU : {s}", s = gpu)).color(pal.muted).size(12.5));
+            ui.label(RichText::new(tr!("GPU : {s}", s = gpu)).color(pal.muted).size(12.5));
         }
     }
 

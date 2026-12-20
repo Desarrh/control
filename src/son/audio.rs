@@ -20,6 +20,15 @@ pub struct Session {
     pub sortie: Option<String>,
     /// sorties où elle a une session : son volume est réglé sur chacune
     pub sur: Vec<String>,
+    /// aucune session sur la sortie par défaut
+    pub ailleurs: bool,
+}
+
+/// Sessions d'une app à garder, d'après la sortie de chacune : celles de la sortie choisie pour
+/// l'app, sinon de la sortie par défaut, sinon toutes. Les autres dorment : on n'y touche pas.
+fn retenir(sur: &[&str], choisie: Option<&str>, defaut: &str) -> Vec<bool> {
+    let voulue = [choisie, Some(defaut)].into_iter().flatten().find(|v| sur.contains(v));
+    sur.iter().map(|s| voulue.is_none_or(|v| *s == v)).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -337,8 +346,7 @@ pub mod wasapi {
     impl Audio for Wasapi {
         fn sessions(&self) -> Result<Vec<Session>, String> {
             let run = || -> windows::core::Result<Vec<Session>> {
-                let mut out: Vec<Session> = vec![];
-                let mut ctls = vec![];
+                let defaut = self.device().and_then(|d| unsafe { d.GetId() }.map(take)).unwrap_or_default();
                 // toutes les sorties : une app peut être envoyée ailleurs que sur celle par défaut
                 let col = unsafe { self.en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)? };
                 let mut toutes: Vec<(String, IAudioSessionControl)> = vec![];
@@ -349,6 +357,8 @@ pub mod wasapi {
                     let Ok(list) = (unsafe { mgr.GetSessionEnumerator() }) else { continue };
                     toutes.extend((0..unsafe { list.GetCount() }.unwrap_or(0)).filter_map(|i| Some((id.clone(), unsafe { list.GetSession(i) }.ok()?))));
                 }
+                // une entrée par session, regroupées ensuite par app
+                let mut brut: Vec<(Session, Ctl)> = vec![];
                 for (sur, c) in toutes {
                     let Ok(c2) = c.cast::<IAudioSessionControl2>() else { continue };
                     let etat = unsafe { c2.GetState() }.unwrap_or(AudioSessionStateExpired);
@@ -364,27 +374,39 @@ pub mod wasapi {
                         (None, _) => continue, // processus disparu ou protégé
                     };
                     let Ok(vol) = c.cast::<ISimpleAudioVolume>() else { continue };
-                    let v = unsafe { vol.GetMasterVolume() }.unwrap_or(1.0);
-                    let m = unsafe { vol.GetMute() }.map(|b| b.as_bool()).unwrap_or(false);
-                    let active = etat == AudioSessionStateActive;
+                    let volume = unsafe { vol.GetMasterVolume() }.unwrap_or(1.0);
+                    let muet = unsafe { vol.GetMute() }.map(|b| b.as_bool()).unwrap_or(false);
                     let affiche = unsafe { c2.GetDisplayName() }.map(take).unwrap_or_default();
-                    match out.iter_mut().find(|s| s.app == app) {
-                        Some(s) => {
+                    let nom = if systeme { "System sounds".to_string() } else { self.nom(&app, exe.as_deref(), &affiche) };
+                    let sortie = match brut.iter().find(|(s, _)| s.app == app) {
+                        Some((s, _)) => s.sortie.clone(),
+                        None if systeme => None,
+                        None => self.par_app().and_then(|p| par_app::lire(p, pid)),
+                    };
+                    let s = Session { app: app.clone(), nom, exe, volume, muet, active: etat == AudioSessionStateActive, sortie, ailleurs: sur != defaut, sur: vec![sur] };
+                    brut.push((s, Ctl { app, pid, vol, meter: c.cast().ok() }));
+                }
+                let garder: Vec<bool> = brut.iter().map(|(s, _)| {
+                    let sur: Vec<&str> = brut.iter().filter(|(x, _)| x.app == s.app).map(|(x, _)| x.sur[0].as_str()).collect();
+                    let i = sur.iter().position(|x| *x == s.sur[0]).unwrap_or(0);
+                    super::retenir(&sur, s.sortie.as_deref(), &defaut)[i]
+                }).collect();
+                let mut out: Vec<Session> = vec![];
+                let mut ctls = vec![];
+                for ((s, c), _) in brut.into_iter().zip(garder).filter(|(_, g)| *g) {
+                    ctls.push(c);
+                    match out.iter_mut().find(|x| x.app == s.app) {
+                        Some(x) => {
                             // le volume montré est celui de la session qui joue
-                            if active && !s.active {
-                                (s.volume, s.muet, s.active) = (v, m, true);
+                            if s.active && !x.active {
+                                (x.volume, x.muet, x.active) = (s.volume, s.muet, true);
                             }
-                            if !s.sur.contains(&sur) {
-                                s.sur.push(sur);
+                            if !x.sur.contains(&s.sur[0]) {
+                                x.sur.extend(s.sur);
                             }
                         }
-                        None => {
-                            let nom = if systeme { "System sounds".to_string() } else { self.nom(&app, exe.as_deref(), &affiche) };
-                            let sortie = if systeme { None } else { self.par_app().and_then(|p| par_app::lire(p, pid)) };
-                            out.push(Session { app: app.clone(), nom, exe, volume: v, muet: m, active, sortie, sur: vec![sur] });
-                        }
+                        None => out.push(s),
                     }
-                    ctls.push(Ctl { app, pid, vol, meter: c.cast().ok() });
                 }
                 *self.ctls.borrow_mut() = ctls;
                 out.sort_by_key(|s| (s.app == "systeme", s.nom.to_lowercase()));
@@ -446,7 +468,7 @@ pub mod wasapi {
         }
 
         fn set_sortie_app(&self, app: &str, id: Option<&str>) -> Result<(), String> {
-            let Some(p) = self.par_app() else { return Err(socle::tr!("Cette version de Windows ne laisse pas choisir la sortie d'une appli").into()) };
+            let Some(p) = self.par_app() else { return Err(socle::tr!("Non géré par ce Windows").into()) };
             if self.ctls.borrow().is_empty() {
                 self.sessions()?;
             }
@@ -619,6 +641,15 @@ mod tests {
             println!("{app} · {r:?}");
             assert!(r.is_ok(), "{app}");
         }
+    }
+
+    #[test]
+    fn sessions_retenues() {
+        let sur = ["casque", "tv"];
+        assert_eq!(super::retenir(&sur, None, "casque"), [true, false]);
+        assert_eq!(super::retenir(&sur, Some("tv"), "casque"), [false, true]);
+        assert_eq!(super::retenir(&sur, Some("partie"), "casque"), [true, false]);
+        assert_eq!(super::retenir(&sur, None, "autre"), [true, true]);
     }
 
     #[test]

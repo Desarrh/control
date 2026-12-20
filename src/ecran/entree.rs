@@ -128,7 +128,7 @@ fn noter_avant(id: &str, code: Option<u8>) {
 /// Change l'entrée. L'écran doit d'abord dire où il en est (sans quoi aucun retour n'est possible)
 /// et confirmer ensuite, en 9 s au plus ; sinon l'entrée d'avant est remise.
 pub fn changer(id: &str, v: Voulu, annoncees: &[u8], p: &mut impl Prise) -> Result<String, String> {
-    let Some(actuelle) = p.lire() else { return Err(tr!("L'écran ne dit pas son entrée actuelle : rien n'a changé").into()) };
+    let Some(actuelle) = p.lire() else { return Err(tr!("Entrée actuelle inconnue : rien changé").into()) };
     let Some(code) = cible(v, Some(actuelle), avant().get(id).copied()) else {
         if v == Voulu::Retour {
             noter_avant(id, None);
@@ -136,7 +136,7 @@ pub fn changer(id: &str, v: Voulu, annoncees: &[u8], p: &mut impl Prise) -> Resu
         return Ok(tr!("Déjà sur {e}", e = nom(actuelle)));
     };
     if !annoncees.contains(&code) {
-        return Err(tr!("L'écran n'annonce pas l'entrée {e} : rien n'a changé", e = nom(code)));
+        return Err(tr!("Entrée absente : {e}", e = nom(code)));
     }
     noter_avant(id, Some(actuelle));
     let mut vue = None;
@@ -159,7 +159,7 @@ pub fn changer(id: &str, v: Voulu, annoncees: &[u8], p: &mut impl Prise) -> Resu
     if avant().get(id) == Some(&actuelle) {
         noter_avant(id, None);
     }
-    Err(tr!("L'écran n'a pas confirmé {e} : retour à {a}", e = nom(code), a = nom(actuelle)))
+    Err(tr!("{e} sans réponse : retour à {a}", e = nom(code), a = nom(actuelle)))
 }
 
 #[cfg(test)]

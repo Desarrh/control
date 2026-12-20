@@ -192,15 +192,15 @@ impl Module {
     /// Active un plan (GUID, alias ou nom). Le plan d'avant est noté pour `retablir`.
     pub fn activer(&mut self, plan: &str) -> Result<String, String> {
         let (plans, actif) = self.lire();
-        let guid = trouver(&plans, plan).ok_or_else(|| tr!("Plan d'alimentation introuvable : {p}", p = plan))?;
+        let guid = trouver(&plans, plan).ok_or_else(|| tr!("Plan introuvable : {p}", p = plan))?;
         let nom = plans.iter().find(|p| p.0 == guid).map(|p| p.1.clone()).unwrap_or_default();
         if actif.as_deref() == Some(&guid) {
-            return Ok(tr!("Plan d'alimentation déjà actif : {n}", n = nom));
+            return Ok(tr!("Déjà actif : {n}", n = nom));
         }
-        self.sys.activer(&guid).map_err(|e| tr!("Plan d'alimentation non activé : {e}", e = e))?;
+        self.sys.activer(&guid).map_err(|e| tr!("Plan refusé : {e}", e = e))?;
         *self.cache.borrow_mut() = None;
         self.avant.get_or_insert(actif.unwrap_or_default());
-        Ok(tr!("Plan d'alimentation : {n}", n = nom))
+        Ok(tr!("Alimentation : {n}", n = nom))
     }
 
     /// Le plan le plus performant (« max » des scènes) : Performances optimales s'il existe,
@@ -222,9 +222,9 @@ impl Module {
         Some(match self.sys.activer(&guid) {
             Ok(()) => {
                 *self.cache.borrow_mut() = None;
-                tr!("Plan d'alimentation rétabli : {n}", n = nom)
+                tr!("Rétabli : {n}", n = nom)
             }
-            Err(e) => tr!("Plan d'alimentation non activé : {e}", e = e),
+            Err(e) => tr!("Plan refusé : {e}", e = e),
         })
     }
 
@@ -253,29 +253,29 @@ impl Module {
         let min = min.max(1);
         let quand = self.heure_dans(min as u64 * 60);
         self.armer(Duration::from_secs(min as u64 * 60), quand);
-        tr!("Mise en veille dans {n} min", n = min)
+        tr!("Veille dans {n} min", n = min)
     }
 
     /// Mise en veille à une heure (HH:MM), aujourd'hui ou demain.
     pub fn minuterie_a(&mut self, heure: &str) -> Result<String, String> {
-        let (h, m) = parse_heure(heure).ok_or_else(|| tr!("Heure invalide : {h} (attendu HH:MM)", h = heure))?;
+        let (h, m) = parse_heure(heure).ok_or_else(|| tr!("Heure invalide : {h}", h = heure))?;
         let (ch, cm, cs) = self.sys.heure();
         let delta = (h as i64 * 3600 + m as i64 * 60 - (ch as i64 * 3600 + cm as i64 * 60 + cs as i64)).rem_euclid(86400);
         let quand = format!("{h:02}:{m:02}");
         self.armer(Duration::from_secs(if delta == 0 { 86400 } else { delta as u64 }), quand.clone());
-        Ok(tr!("Mise en veille à {t}", t = quand))
+        Ok(tr!("Veille à {t}", t = quand))
     }
 
     /// Mise en veille quand la lecture du panneau média s'arrête.
     pub fn minuterie_video(&mut self) -> String {
         self.cacher_alerte();
         self.min = Minuterie::Video { vu: false, silence: None, sondage: self.sys.maintenant() };
-        tr!("Mise en veille à la fin de la vidéo").to_string()
+        tr!("Veille en fin de vidéo").to_string()
     }
 
     pub fn annuler_minuterie(&mut self) -> Option<String> {
         self.cacher_alerte();
-        (!matches!(std::mem::replace(&mut self.min, Minuterie::Aucune), Minuterie::Aucune)).then(|| tr!("Minuterie de veille annulée").to_string())
+        (!matches!(std::mem::replace(&mut self.min, Minuterie::Aucune), Minuterie::Aucune)).then(|| tr!("Veille annulée").to_string())
     }
 
     fn tick_minuterie(&mut self, now: Instant) -> Option<Duration> {
@@ -305,7 +305,7 @@ impl Module {
         let Minuterie::Heure { fin, .. } = self.min else { return None };
         if self.alerte && self.sys.clic() {
             self.annuler_minuterie();
-            avis::info(tr!("Mise en veille annulée"));
+            avis::info(tr!("Veille annulée"));
             return None;
         }
         let reste = fin.saturating_duration_since(now);
@@ -319,7 +319,7 @@ impl Module {
             return Some(reste - ALERTE);
         }
         self.alerte = true;
-        self.sys.alerte(Some(tr!("Mise en veille dans {n} s — clic pour annuler", n = reste.as_secs_f32().ceil() as u64)));
+        self.sys.alerte(Some(tr!("Veille dans {n} s · clic : annuler", n = reste.as_secs_f32().ceil() as u64)));
         Some(reste.min(Duration::from_secs(1)))
     }
 
@@ -337,8 +337,8 @@ impl Module {
     /// Anti-veille pendant `min` minutes, ou jusqu'à l'arrêt.
     pub fn anti_veille(&mut self, min: Option<u32>) -> String {
         let (c, t) = match min {
-            Some(m) => (Cafe::Jusque(self.sys.maintenant() + Duration::from_secs(m as u64 * 60)), tr!("Anti-veille activée pendant {n} min", n = m)),
-            None => (Cafe::Toujours, tr!("Anti-veille activée jusqu'à l'arrêt").to_string()),
+            Some(m) => (Cafe::Jusque(self.sys.maintenant() + Duration::from_secs(m as u64 * 60)), tr!("Anti-veille : {n} min", n = m)),
+            None => (Cafe::Toujours, tr!("Anti-veille activée").to_string()),
         };
         self.cafe = c;
         self.appliquer_eveil();
@@ -351,7 +351,7 @@ impl Module {
         if exe.is_empty() || !self.sys.processus(&exe) {
             return Err(tr!("{e} ne tourne pas", e = exe));
         }
-        let t = tr!("Anti-veille activée tant que {e} tourne", e = exe);
+        let t = tr!("Anti-veille avec {e}", e = exe);
         self.cafe = Cafe::Exe(exe, self.sys.maintenant() + SONDAGE_EXE);
         self.appliquer_eveil();
         Ok(t)
@@ -360,7 +360,7 @@ impl Module {
     pub fn arreter_anti_veille(&mut self) -> Option<String> {
         let actif = !matches!(std::mem::replace(&mut self.cafe, Cafe::Non), Cafe::Non);
         self.appliquer_eveil();
-        actif.then(|| tr!("Anti-veille arrêtée").to_string())
+        actif.then(|| tr!("Anti-veille coupée").to_string())
     }
 
     fn tick_cafe(&mut self, now: Instant) -> Option<Duration> {
@@ -442,10 +442,10 @@ impl Module {
                 None => usage("--veille-a <HH:MM>"),
             },
             "--veille-fin-video" => Ok(self.minuterie_video()),
-            "--annuler-veille" => Ok(self.annuler_minuterie().unwrap_or_else(|| tr!("Aucune minuterie en cours").to_string())),
+            "--annuler-veille" => Ok(self.annuler_minuterie().unwrap_or_else(|| tr!("Aucune").to_string())),
             "--anti-veille" => match a {
                 Some("oui" | "yes") => Ok(self.anti_veille(None)),
-                Some("non" | "no") => Ok(self.arreter_anti_veille().unwrap_or_else(|| tr!("Anti-veille déjà arrêtée").to_string())),
+                Some("non" | "no") => Ok(self.arreter_anti_veille().unwrap_or_else(|| tr!("Déjà coupée").to_string())),
                 Some(m) => minutes(m).map(|m| self.anti_veille(Some(m))),
                 None => usage("--anti-veille <min|oui|non>"),
             },
@@ -480,16 +480,16 @@ impl Module {
         let (plans, actif) = self.lire();
 
         crate::dessin::section(ui, |_| ());
-        socle::ui::section_header(ui, pal, tr!("PLAN D'ALIMENTATION"));
+        socle::ui::section_header(ui, pal, tr!("ALIMENTATION"));
         for (g, n) in &plans {
             if ui.add_sized([l, crate::dessin::haut(ui, 30.0)], Button::selectable(actif.as_deref() == Some(g), n)).clicked() && actif.as_deref() != Some(g) {
                 act.push(Action::Plan(g.clone()));
             }
         }
         if plans.is_empty() {
-            ui.label(RichText::new(tr!("Aucun plan d'alimentation trouvé")).color(pal.muted));
+            ui.label(RichText::new(tr!("Aucun")).color(pal.muted));
         }
-        if self.avant.is_some() && ui.button(tr!("Rétablir")).on_hover_text(tr!("Rétablir le plan d'avant")).clicked() {
+        if self.avant.is_some() && ui.button(tr!("Rétablir")).on_hover_text(tr!("Rétablir")).clicked() {
             act.push(Action::Retablir);
         }
 
@@ -504,7 +504,7 @@ impl Module {
         });
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr!("Veille à")).color(pal.muted));
-            ui.add(egui::TextEdit::singleline(&mut self.r.heure).desired_width(60.0 * crate::dessin::texte(ui)).hint_text("HH:MM"));
+            ui.add(egui::TextEdit::singleline(&mut self.r.heure).desired_width(76.0 * crate::dessin::texte(ui)).hint_text("HH:MM"));
             if ui.button(tr!("Programmer")).clicked() {
                 act.push(Action::A);
             }
@@ -514,9 +514,9 @@ impl Module {
         });
         let etat = match &self.min {
             Minuterie::Aucune => None,
-            Minuterie::Heure { fin, quand } => Some(tr!("Mise en veille à {t} (dans {r})", t = quand, r = duree(fin.saturating_duration_since(now)))),
-            Minuterie::Video { vu: false, .. } => Some(tr!("En attente de la lecture d'une vidéo").to_string()),
-            Minuterie::Video { .. } => Some(tr!("Mise en veille à la fin de la vidéo").to_string()),
+            Minuterie::Heure { fin, quand } => Some(tr!("Veille à {t} ({r})", t = quand, r = duree(fin.saturating_duration_since(now)))),
+            Minuterie::Video { vu: false, .. } => Some(tr!("En attente d'une vidéo").to_string()),
+            Minuterie::Video { .. } => Some(tr!("Veille en fin de vidéo").to_string()),
         };
         if let Some(t) = etat {
             ui.horizontal(|ui| {
@@ -535,23 +535,23 @@ impl Module {
             if ui.button(tr!("Démarrer")).on_hover_text(tr!("Empêche la mise en veille")).clicked() {
                 act.push(Action::Cafe(Some(self.r.cafe_min)));
             }
-            if ui.button(tr!("Jusqu'à l'arrêt")).clicked() {
+            if ui.button(tr!("Toujours")).clicked() {
                 act.push(Action::Cafe(None));
             }
         });
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr!("Tant que")).color(pal.muted)).on_hover_text(tr!("Anti-veille tant que ce programme tourne"));
-            ui.add(egui::TextEdit::singleline(&mut self.r.exe).desired_width(160.0).hint_text("jeu.exe"));
+            ui.label(RichText::new(tr!("Tant que")).color(pal.muted)).on_hover_text(tr!("Tant que ce programme tourne"));
+            ui.add(egui::TextEdit::singleline(&mut self.r.exe).desired_width(160.0).hint_text("game.exe"));
             if ui.button(tr!("Surveiller")).clicked() {
                 act.push(Action::CafeExe);
             }
         });
-        ui.checkbox(&mut self.r.ecran, tr!("Écran allumé aussi"));
+        ui.checkbox(&mut self.r.ecran, tr!("Garder l'écran allumé"));
         let etat = match &self.cafe {
             Cafe::Non => None,
-            Cafe::Jusque(fin) => Some(tr!("Anti-veille active, encore {r}", r = duree(fin.saturating_duration_since(now)))),
-            Cafe::Exe(e, _) => Some(tr!("Anti-veille active tant que {e} tourne", e = e)),
-            Cafe::Toujours => Some(tr!("Anti-veille active jusqu'à l'arrêt").to_string()),
+            Cafe::Jusque(fin) => Some(tr!("Encore {r}", r = duree(fin.saturating_duration_since(now)))),
+            Cafe::Exe(e, _) => Some(tr!("Active avec {e}", e = e)),
+            Cafe::Toujours => Some(tr!("Active").to_string()),
         };
         if let Some(t) = etat {
             ui.horizontal(|ui| {

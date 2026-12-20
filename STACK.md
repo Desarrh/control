@@ -143,6 +143,11 @@ Mesures (release, mode test invisible, 10/12/2026) :
 - **Icône** : point rouge (micro coupé), bleu (scène), ambre (anti-veille), dans cet ordre (`tray::Pastille`).
 - **Essais** : `CENTRE_MINI=1`, `CENTRE_SCENE=<id>`, `CENTRE_ECRANS=1`, `CENTRE_PLANCHE=<png>` (icônes), `bash test-data/cap17.sh <exe>`.
 
+- **Son du micro** : deux notes fabriquées en mémoire (`micro::son`), au volume des sons système ; seulement quand l'état change par un geste, une commande ou une scène (pas pour l'absence, la fermeture ni « maintenir pour parler »). Réglage « Son » de l'onglet Micro. Jamais joué en test.
+- **Volumes au lancement** : une appli qui joue d'elle-même sur une autre sortie que celle par défaut n'est pas touchée (`Session::ailleurs`), sauf si Control l'y a envoyée.
+- **Petit écran** : le zoom baisse avec la fenêtre (`Runner::placer`) ; la mise en page reste celle de 1280 × 800 points.
+- **Textes** : libellés au plus court, pas de phrase affichée en permanence ; `python test-data/textes.py` liste les plus longs.
+
 ### LED au démarrage (v0.16.1)
 
 Luminosité réglée à la main entre deux niveaux : au démarrage, les LED suivent le niveau de l'heure (avant, elles prenaient leur couleur normale, même la nuit).

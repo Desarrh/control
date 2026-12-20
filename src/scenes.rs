@@ -215,14 +215,14 @@ impl Module {
                     sale |= ui.checkbox(&mut s.notifications, tr!("Notifications coupées")).changed();
                     sale |= ui.checkbox(&mut s.hud, tr!("HUD affiché")).changed();
                     sale |= ui.checkbox(&mut s.micro, tr!("Micro coupé")).changed();
-                    sale |= ui.checkbox(&mut s.vigie, tr!("Vigie : libérer la mémoire")).changed();
+                    sale |= ui.checkbox(&mut s.vigie, tr!("Libérer la mémoire")).changed();
                     sale |= ui.checkbox(&mut s.ecran_eteint, tr!("Écran éteint")).changed();
                     sale |= ui.checkbox(&mut s.anti_veille, tr!("Jamais de veille")).changed();
                     sale |= ui.checkbox(&mut s.medias, tr!("Pause des médias")).changed();
                     sale |= ui.checkbox(&mut s.hud_masque, tr!("HUD masqué")).changed();
-                    sale |= ui.checkbox(&mut s.priorites, tr!("Priorité aux IA")).changed();
-                    sale |= ui.checkbox(&mut s.fin_video, tr!("Veille à la fin de la vidéo")).changed();
-                    sale |= ui.checkbox(&mut s.fermer, tr!("Fermer les applis du soir")).changed();
+                    sale |= ui.checkbox(&mut s.priorites, tr!("Priorité IA")).changed();
+                    sale |= ui.checkbox(&mut s.fin_video, tr!("Veille en fin de vidéo")).changed();
+                    sale |= ui.checkbox(&mut s.fermer, tr!("Fermer les applis")).changed();
                 });
             });
         }
@@ -236,7 +236,7 @@ pub fn action_nom(a: &Action) -> String {
     match a {
         Action::Garder => tr!("Ne rien changer").into(),
         Action::Couper => tr!("Normal").into(),
-        Action::Eclairer => tr!("Éclairer (teinte gardée)").into(),
+        Action::Eclairer => tr!("Éclairer").into(),
         Action::Niveau(n) => crate::ecran::panneau::nom_niveau(n).into(),
     }
 }

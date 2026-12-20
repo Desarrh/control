@@ -586,7 +586,7 @@ mod win {
         }
 
         fn entree(&self, id: &str, v: Voulu) -> Result<String, String> {
-            let p = self.liste().into_iter().find(|p| p.id == id && p.h != 0).ok_or_else(|| socle::tr!("Écran injoignable : changez d'entrée avec son bouton").to_string())?;
+            let p = self.liste().into_iter().find(|p| p.id == id && p.h != 0).ok_or_else(|| socle::tr!("Écran injoignable").to_string())?;
             let liste = if p.entrees.is_empty() { annoncees(p.h) } else { p.entrees };
             let r = entree::changer(id, v, &liste, &mut Ddc { h: p.h, id });
             self.noter(id, Some(liste), lire_entree(p.h));

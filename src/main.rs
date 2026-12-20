@@ -265,6 +265,7 @@ impl Runner {
         let (l, t, r, b) = tray::zone_travail();
         if let (true, Some(a)) = (self.mini, &self.app) {
             // au-dessus de l'horloge
+            self.ctx.set_zoom_factor(dessin::ZOOM);
             let (w, h) = ((app::MINI * dessin::ZOOM) as f64, (a.mini_hauteur() * dessin::ZOOM) as f64);
             let _ = g.window.request_inner_size(LogicalSize::new(w, h));
             let m = (12.0 * k) as i32;
@@ -273,6 +274,14 @@ impl Runner {
         }
         let w = (app::LARGEUR as f64).min((r - l) as f64 / k - 40.0);
         let h = (app::HAUTEUR as f64).min((b - t) as f64 / k - 40.0);
+        // captures de test : petite fenêtre (`CENTRE_TAILLE=1024x640`)
+        let taille = || std::env::var("CENTRE_TAILLE").ok().filter(|_| stockage::essai()).and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))));
+        let (w, h): (f64, f64) = taille().unwrap_or((w, h));
+        // petit écran : tout rapetisse ensemble, rien ne se tasse ni ne se chevauche
+        let zoom = dessin::ZOOM * (w as f32 / app::LARGEUR).min(h as f32 / app::HAUTEUR).clamp(0.55, 1.0);
+        #[cfg(feature = "capture")]
+        let zoom = zoom * self.echelle;
+        self.ctx.set_zoom_factor(zoom);
         #[cfg(feature = "capture")]
         let (w, h) = (w * self.echelle as f64, h * self.echelle as f64);
         let _ = g.window.request_inner_size(LogicalSize::new(w, h));

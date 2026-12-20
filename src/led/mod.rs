@@ -362,7 +362,7 @@ impl Module {
     }
 
     pub fn commandes(&self) -> Vec<(String, String)> {
-        let mut v = vec![("led.basculer".to_string(), tr!("LED : allumer ou éteindre").to_string()), ("led.laisser".into(), tr!("LED : laisser OpenRGB").into()), ("led.couleur".into(), tr!("LED : dernière couleur ({c})", c = Effet::Couleur(self.r.couleur).texte()))];
+        let mut v = vec![("led.basculer".to_string(), tr!("LED : allumer").to_string()), ("led.laisser".into(), tr!("LED : laisser OpenRGB").into()), ("led.couleur".into(), tr!("LED : dernière couleur ({c})", c = Effet::Couleur(self.r.couleur).texte()))];
         v.extend(self.modes().into_iter().map(|(m, _)| (format!("led.mode.{m}"), tr!("LED : mode {m}", m = m))));
         v
     }
@@ -392,7 +392,7 @@ impl Module {
         let (e, pourquoi) = self.effectif();
         let n = self.etat().appareils.len();
         match e {
-            None => tr!("{n} appareils, laissés à OpenRGB", n = n),
+            None => tr!("{n} appareils · OpenRGB", n = n),
             Some(e) => tr!("{n} appareils, {e} ({p})", n = n, e = e.nom(), p = pourquoi),
         }
     }
@@ -427,7 +427,7 @@ impl Module {
             let n = etat.appareils.len();
             let t = if etat.connecte || n > 0 { tr!("{n} appareils trouvés", n = n) } else { etat.message.clone() };
             ui.label(egui::RichText::new(t).color(if etat.connecte { pal.live } else { pal.muted }));
-            if socle::icons::button(ui, socle::icons::Icon::Refresh, 24.0, socle::icons::Look::tool(pal), tr!("Demander de nouveau la liste à OpenRGB et à Windows")).clicked()
+            if socle::icons::button(ui, socle::icons::Icon::Refresh, 24.0, socle::icons::Look::tool(pal), tr!("Relire la liste")).clicked()
                 && let Some(l) = &self.lien {
                     l.relire();
                 }
@@ -440,14 +440,14 @@ impl Module {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             sale |= choisir(ui, pal, "tout", &mut self.r.couleur);
-            if ui.button(tr!("Cette couleur partout")).clicked() {
+            if ui.button(tr!("Partout")).clicked() {
                 normal = Some(Some(Effet::Couleur(self.r.couleur)));
             }
             let allume = self.allumees();
-            if ui.add(egui::Button::selectable(!allume, if allume { tr!("Tout éteindre") } else { tr!("Rallumer") })).on_hover_text(tr!("Ctrl+Alt+L : éteintes jusqu'à ce que vous les rallumiez")).clicked() {
+            if ui.add(egui::Button::selectable(!allume, if allume { tr!("Tout éteindre") } else { tr!("Rallumer") })).on_hover_text(tr!("Ctrl+Alt+L")).clicked() {
                 self.force = Some(!allume);
             }
-            if ui.add(egui::Button::selectable(self.r.normal.is_none(), tr!("Laisser OpenRGB"))).on_hover_text(tr!("Control ne touche plus aux LED (sauf écran, scènes et jeux) et rend leur état d'avant")).clicked() {
+            if ui.add(egui::Button::selectable(self.r.normal.is_none(), tr!("Laisser OpenRGB"))).on_hover_text(tr!("Rend l'état d'avant")).clicked() {
                 normal = Some(None);
             }
         });
@@ -457,7 +457,7 @@ impl Module {
                 ui.label(muet(tr!("Modes :").into()));
                 for (m, n) in &modes {
                     let actif = self.r.normal == Some(Effet::Mode(m.clone()));
-                    if ui.add(egui::Button::selectable(actif, m.as_str())).on_hover_text(tr!("Proposé par {n} appareils ; les autres prennent la couleur choisie", n = *n)).clicked() {
+                    if ui.add(egui::Button::selectable(actif, m.as_str())).on_hover_text(tr!("{n} appareils", n = *n)).clicked() {
                         normal = Some(Some(Effet::Mode(m.clone())));
                     }
                 }
@@ -478,7 +478,7 @@ impl Module {
                     let i = self.r.tailles.iter().position(|(k, n, _)| *k == a.cle && *n == z.nom);
                     let mut n = i.map_or(z.leds, |i| self.r.tailles[i].2);
                     ui.horizontal(|ui| {
-                        ui.label(tr!("{z} : nombre de LED", z = z.nom));
+                        ui.label(tr!("{z} : LED", z = z.nom));
                         if ui.add(egui::DragValue::new(&mut n).range(z.min..=z.max)).changed() {
                             match i {
                                 Some(i) => self.r.tailles[i].2 = n,
@@ -487,12 +487,12 @@ impl Module {
                             sale = true;
                         }
                         if n == 0 {
-                            ui.label(muet(tr!("8, 16, 32…").into())).on_hover_text(tr!("Rien n'est branché ? Essayez 8, 16, 32…"));
+                            ui.label(muet(tr!("8, 16, 32…").into())).on_hover_text(tr!("À essayer : 8, 16, 32"));
                         }
                     });
                 }
                 if !a.actif.is_empty() {
-                    ui.label(muet(tr!("Mode actuel : {m}", m = a.actif)));
+                    ui.label(muet(tr!("Mode : {m}", m = a.actif)));
                 }
                 ui.horizontal_wrapped(|ui| {
                     let actuel = i.map(|i| self.r.appareils[i].1.clone());
@@ -550,13 +550,13 @@ impl Module {
         });
         crate::dessin::section(ui, |_| ());
         socle::ui::section_header(ui, pal, tr!("MOTEUR"));
-        if ui.checkbox(&mut self.r.windows, tr!("Éclairage dynamique de Windows")).on_hover_text(tr!("Claviers et souris qu'OpenRGB ne voit pas. Windows ne donne la main qu'à l'appli au premier plan, ou à celle choisie dans Paramètres > Personnalisation > Éclairage dynamique. Pris en compte au prochain lancement.")).changed() {
+        if ui.checkbox(&mut self.r.windows, tr!("Éclairage de Windows")).on_hover_text(tr!("Au prochain lancement")).changed() {
             sale = true;
         }
-        if ui.checkbox(&mut self.r.pompe, tr!("AORUS WATERFORCE X")).on_hover_text(tr!("Watercooling, pilote de Control ; ses ventilateurs suivent la pompe. Couleur seulement, comme GIGABYTE Control Center. Fermez GIGABYTE Control Center : les deux se disputeraient la pompe. Pris en compte au prochain lancement.")).changed() {
+        if ui.checkbox(&mut self.r.pompe, tr!("AORUS WATERFORCE X")).on_hover_text(tr!("Fermer GIGABYTE Control Center · au prochain lancement")).changed() {
             sale = true;
         }
-        ui.label(muet(tr!("OpenRGB 127.0.0.1:{p} · tâche « {t} »", p = self.r.port, t = self.r.tache)));
+        ui.label(muet(tr!("OpenRGB · port {p}", p = self.r.port, t = self.r.tache)));
         if let Some(n) = normal {
             self.normal(n);
         }
@@ -577,7 +577,7 @@ fn choisir(ui: &mut egui::Ui, pal: &Colors, cle: &str, c: &mut [u8; 3]) -> bool 
 
 fn genre(g: i32) -> &'static str {
     match g {
-        -1 => tr!("Éclairage dynamique de Windows"),
+        -1 => tr!("Éclairage de Windows"),
         0 => tr!("Carte mère"),
         1 => tr!("Mémoire"),
         2 => tr!("Carte graphique"),

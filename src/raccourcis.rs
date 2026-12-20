@@ -51,22 +51,22 @@ impl Act {
 
     pub fn nom(self) -> &'static str {
         match self {
-            Act::Panneau => tr!("Ouvrir ou fermer Control"),
-            Act::EcranSuivant => tr!("Écran : niveau suivant"),
-            Act::EcranPlus => tr!("Écran : plus lumineux"),
-            Act::EcranMoins => tr!("Écran : plus sombre"),
-            Act::Urgence => tr!("Urgence : tout remettre à la normale"),
-            Act::SortieSuivante => tr!("Son : sortie suivante"),
-            Act::Hud => tr!("Afficher ou masquer le HUD"),
-            Act::Micro => tr!("Couper ou rétablir le micro"),
+            Act::Panneau => tr!("Ouvrir Control"),
+            Act::EcranSuivant => tr!("Écran : niveau"),
+            Act::EcranPlus => tr!("Écran : lumière +"),
+            Act::EcranMoins => tr!("Écran : lumière −"),
+            Act::Urgence => tr!("Urgence"),
+            Act::SortieSuivante => tr!("Son : sortie"),
+            Act::Hud => tr!("HUD : afficher"),
+            Act::Micro => tr!("Micro : couper"),
             Act::ModeJeu => tr!("Mode jeu"),
-            Act::Led => tr!("LED : allumer ou éteindre"),
+            Act::Led => tr!("LED : allumer"),
             Act::ModeIa => tr!("Mode IA"),
-            Act::AppPlus => tr!("Appli au premier plan : plus fort"),
-            Act::AppMoins => tr!("Appli au premier plan : moins fort"),
-            Act::AppMuet => tr!("Appli au premier plan : couper ou rétablir le son"),
+            Act::AppPlus => tr!("Appli active : volume +"),
+            Act::AppMoins => tr!("Appli active : volume −"),
+            Act::AppMuet => tr!("Appli active : son"),
             Act::Hdr => tr!("Écran : HDR"),
-            Act::Entree => tr!("Écran : autre entrée vidéo, puis retour"),
+            Act::Entree => tr!("Écran : entrée"),
         }
     }
 

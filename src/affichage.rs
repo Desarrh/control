@@ -68,8 +68,8 @@ impl Win {
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_BITSPERPEL;
         match unsafe { ChangeDisplaySettingsExW(self.nom.as_ptr(), &dm, std::ptr::null_mut(), flags, std::ptr::null()) } {
             DISP_CHANGE_SUCCESSFUL => Ok(()),
-            DISP_CHANGE_BADMODE => Err(tr!("Mode non pris en charge par l'écran").into()),
-            c => Err(tr!("Changement refusé par Windows (code {c})", c = c)),
+            DISP_CHANGE_BADMODE => Err(tr!("Mode refusé par l'écran").into()),
+            c => Err(tr!("Refusé par Windows ({c})", c = c)),
         }
     }
 }
@@ -94,7 +94,7 @@ impl Ecrans for Win {
         // SAFETY : devmode nul = retour au mode enregistré
         match unsafe { ChangeDisplaySettingsExW(self.nom.as_ptr(), std::ptr::null(), std::ptr::null_mut(), 0, std::ptr::null()) } {
             DISP_CHANGE_SUCCESSFUL => Ok(()),
-            c => Err(tr!("Retour au mode de Windows impossible (code {c})", c = c)),
+            c => Err(tr!("Retour impossible ({c})", c = c)),
         }
     }
 }
@@ -110,7 +110,7 @@ impl Ecrans for Aucun {
         None
     }
     fn tester(&mut self, _: Mode) -> Result<(), String> {
-        Err(tr!("Aucun écran principal trouvé").into())
+        Err(tr!("Aucun écran").into())
     }
     fn changer(&mut self, m: Mode) -> Result<(), String> {
         self.tester(m)
@@ -144,7 +144,7 @@ impl Ecrans for Faux {
     }
     fn tester(&mut self, m: Mode) -> Result<(), String> {
         self.journal.push(format!("test {}", code(m)));
-        if self.modes.contains(&m) { Ok(()) } else { Err(tr!("Mode non pris en charge par l'écran").into()) }
+        if self.modes.contains(&m) { Ok(()) } else { Err(tr!("Mode refusé par l'écran").into()) }
     }
     fn changer(&mut self, m: Mode) -> Result<(), String> {
         self.journal.push(format!("change {}", code(m)));
@@ -300,7 +300,7 @@ impl Module {
         socle::ui::section_header(ui, pal, tr!("MODE ACTUEL"));
         match actuel {
             Some(m) => ui.label(RichText::new(joli(m)).size(28.0).color(pal.text)),
-            None => ui.label(RichText::new(tr!("Mode actuel indisponible")).color(pal.muted)),
+            None => ui.label(RichText::new(tr!("Indisponible")).color(pal.muted)),
         };
         if self.avant.is_some() && ui.button(tr!("Rétablir")).clicked() {
             act.push(Action::Retablir);
@@ -310,7 +310,7 @@ impl Module {
         crate::dessin::section(ui, |_| ());
         socle::ui::section_header(ui, pal, tr!("FAVORIS"));
         if self.r.favoris.is_empty() {
-            ui.label(RichText::new(tr!("Aucun favori")).color(pal.muted));
+            ui.label(RichText::new(tr!("Aucun")).color(pal.muted));
         }
         for (i, f) in self.r.favoris.iter().enumerate() {
             let Some(m) = analyser(f) else { continue };
@@ -318,12 +318,12 @@ impl Module {
                 if ui.add_sized([220.0, crate::dessin::haut(ui, 30.0)], egui::Button::selectable(actuel == Some(m), joli(m))).clicked() {
                     act.push(Action::Mode(f.clone()));
                 }
-                if ui.button("×").on_hover_text(tr!("Retirer des favoris")).clicked() {
+                if ui.button("×").on_hover_text(tr!("Retirer")).clicked() {
                     act.push(Action::Retirer(i));
                 }
             });
         }
-        if actuel.is_some_and(|m| !self.r.favoris.contains(&code(m))) && ui.button(tr!("+ Favori")).on_hover_text(tr!("Ajouter le mode actuel aux favoris")).clicked() {
+        if actuel.is_some_and(|m| !self.r.favoris.contains(&code(m))) && ui.button(tr!("+ Favori")).on_hover_text(tr!("Ajouter ce mode")).clicked() {
             act.push(Action::Ajouter);
         }
         ui.add_space(12.0);

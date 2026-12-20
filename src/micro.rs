@@ -303,11 +303,60 @@ struct Reglages {
     coin: u32,
     /// vide : désactivé
     touche_parler: String,
+    /// son court quand le micro se coupe ou revient
+    son: bool,
 }
 
 impl Default for Reglages {
     fn default() -> Self {
-        Reglages { voyant: true, coin: 1, touche_parler: String::new() }
+        Reglages { voyant: true, coin: 1, touche_parler: String::new(), son: true }
+    }
+}
+
+/// Deux sons courts fabriqués ici : deux notes qui descendent (coupé) ou qui montent (rétabli).
+/// Ils suivent le volume des sons système.
+mod son {
+    use std::sync::OnceLock;
+
+    const HZ: u32 = 22050;
+
+    /// Fichier WAV en mémoire (16 bits, mono), 130 ms, sans clic au début ni à la fin.
+    pub fn wav(notes: [f32; 2]) -> Vec<u8> {
+        let n = HZ as usize * 65 / 1000;
+        let ech = notes.iter().flat_map(|f| {
+            (0..n).flat_map(move |i| {
+                let bord = i.min(n - i) as f32 / (n as f32 * 0.25);
+                let v = (std::f32::consts::TAU * f * i as f32 / HZ as f32).sin() * bord.min(1.0) * 0.16;
+                ((v * 32767.0) as i16).to_le_bytes()
+            })
+        });
+        let taille = (2 * n * 2) as u32;
+        let mut w = Vec::with_capacity(44 + taille as usize);
+        w.extend(b"RIFF");
+        w.extend((36 + taille).to_le_bytes());
+        w.extend(b"WAVEfmt ");
+        w.extend(16u32.to_le_bytes());
+        w.extend([1u8, 0, 1, 0]); // PCM, un canal
+        w.extend(HZ.to_le_bytes());
+        w.extend((HZ * 2).to_le_bytes());
+        w.extend([2u8, 0, 16, 0]);
+        w.extend(b"data");
+        w.extend(taille.to_le_bytes());
+        w.extend(ech);
+        w
+    }
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn PlaySoundW(son: *const u8, module: *const u8, drapeaux: u32) -> i32;
+    }
+
+    pub fn jouer(coupe: bool) {
+        static SONS: OnceLock<[Vec<u8>; 2]> = OnceLock::new();
+        let s = &SONS.get_or_init(|| [wav([440.0, 587.0]), wav([587.0, 392.0])])[coupe as usize];
+        // SND_ASYNC | SND_NODEFAULT | SND_MEMORY | SND_SYSTEM
+        // SAFETY : le son vit autant que le programme (lecture en arrière-plan)
+        unsafe { PlaySoundW(s.as_ptr(), std::ptr::null(), 0x1 | 0x2 | 0x4 | 0x0020_0000) };
     }
 }
 
@@ -326,6 +375,8 @@ pub struct Module {
     deja: Vec<String>,
     /// la coupure en cours vient du Centre
     par_centre: bool,
+    /// sons demandés (vrai : coupé) ; en test ils ne sont que notés
+    sons: Vec<bool>,
 }
 
 impl Module {
@@ -341,7 +392,7 @@ impl Module {
                 }
             }
         };
-        let mut m = Module { micros, liste: vec![], r: stockage::charger("micro"), coupe: false, parole: false, test: test || crate::stockage::essai(), sale: false, lu: Instant::now(), deja: vec![], par_centre: false };
+        let mut m = Module { micros, liste: vec![], r: stockage::charger("micro"), coupe: false, parole: false, test: test || crate::stockage::essai(), sale: false, lu: Instant::now(), deja: vec![], par_centre: false, sons: vec![] };
         m.relire();
         m.voyant();
         m
@@ -375,7 +426,22 @@ impl Module {
         self.coupe
     }
 
+    /// Coupe ou rétablit, avec le son court si l'état change.
     pub fn couper(&mut self, c: bool) -> String {
+        let avant = self.coupe;
+        let t = self.couper_sans_son(c);
+        if self.r.son && self.coupe != avant {
+            if self.test {
+                self.sons.push(self.coupe);
+            } else {
+                son::jouer(self.coupe);
+            }
+        }
+        t
+    }
+
+    /// Absence, fermeture : personne n'attend de son.
+    pub fn couper_sans_son(&mut self, c: bool) -> String {
         self.parole = false;
         // micros déjà coupés par l'utilisateur avant nous : on n'y touchera pas en rétablissant
         if c && !self.coupe {
@@ -422,7 +488,7 @@ impl Module {
     /// Rétablit seulement si c'est le Centre qui a coupé (jamais un micro coupé par l'utilisateur).
     pub fn urgence(&mut self) {
         if self.par_centre {
-            self.couper(false);
+            self.couper_sans_son(false);
         }
     }
 
@@ -459,7 +525,7 @@ impl Module {
             });
         }
         if self.liste.is_empty() {
-            ui.label(RichText::new(tr!("Aucun micro actif")).color(pal.muted));
+            ui.label(RichText::new(tr!("Aucun")).color(pal.muted));
         }
         });
         let mut change = false;
@@ -475,13 +541,14 @@ impl Module {
             self.r.coin = c as u32;
             change = true;
         }
+        change |= ui.checkbox(&mut self.r.son, tr!("Son")).changed();
         });
         crate::dessin::section(ui, |ui| {
-        socle::ui::section_header(ui, pal, tr!("MAINTENIR POUR PARLER"));
+        socle::ui::section_header(ui, pal, tr!("PUSH-TO-TALK"));
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr!("Touche")).color(pal.muted));
             let avant = self.touche_parler();
-            if ui.add(egui::TextEdit::singleline(&mut self.r.touche_parler).desired_width(140.0).hint_text(socle::i18n::keys("Souris5"))).on_hover_text(tr!("Micro coupé : rétabli tant que la touche est tenue (Souris5, F13, VerrMaj…). Vide : désactivé")).changed() {
+            if ui.add(egui::TextEdit::singleline(&mut self.r.touche_parler).desired_width(140.0).hint_text(socle::i18n::keys("Souris5"))).on_hover_text(tr!("Souris5, F13, VerrMaj… · vide : aucune")).changed() {
                 change = true;
                 if self.touche_parler() != avant && !self.test {
                     tray::set_parler(self.touche_parler());
@@ -529,6 +596,25 @@ mod tests {
         assert_eq!(actifs(&mut m), 0);
         assert_eq!(m.basculer(), tr!("Micro actif"));
         assert_eq!(actifs(&mut m), 2);
+    }
+
+    #[test]
+    fn son_court_seulement_au_changement() {
+        let mut m = Module::new(true);
+        m.couper(false); // déjà actif
+        m.basculer();
+        m.couper(true); // déjà coupé
+        m.parler(true);
+        m.parler(false);
+        m.basculer();
+        assert_eq!(m.sons, [true, false]);
+        m.couper_sans_son(true);
+        m.r.son = false;
+        m.basculer();
+        assert_eq!(m.sons.len(), 2);
+        let w = son::wav([440.0, 587.0]);
+        assert_eq!(w.len(), 44 + u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize);
+        assert_eq!(&w[44..46], [0, 0], "pas de clic au début");
     }
 
     #[test]
