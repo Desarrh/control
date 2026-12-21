@@ -21,6 +21,8 @@ Control replaces three earlier apps and keeps their commands working:
 
 **Batteries** (v0.12.0): the charge of connected Bluetooth devices (headset, mouse, keyboard, controller) on the Home tab, next to the clock, with details in the Power tab. Control only reads what Windows already knows: it never pairs, connects or wakes a device. Windows keeps the last value for months without dating it, so Control says when a value is old or of unknown age, and shows "not reported" for devices that say nothing. Xbox controllers may only give a rough level (low, medium, full). One quiet notice below 15 %, once per discharge, never while gaming or in full screen; it can be turned off.
 
+**Screens, sound, tray** (v0.17.0): per-screen brightness with a range per screen (one shared slider), HDMI / DisplayPort input switching over DDC/CI with automatic return if the screen doesn't confirm (`Ctrl+Alt+V`, scenes, `--entree`), HDR toggle (`Ctrl+Alt+D`, scenes), audio output per app, remembered and usable in scenes (`--sortie-app`), a mini panel next to the clock (click the tray icon; mouse wheel on each slider), a dot on the tray icon (mic muted, scene, keep-awake), a short sound when the mic mutes or unmutes (can be turned off), shorter labels, and a layout that scales down on small screens.
+
 **The app in front** (v0.16.0): `Ctrl+Alt+PgUp` / `Ctrl+Alt+PgDn` change the volume of the app you are using, `Ctrl+Alt+Home` mutes it, with nothing to set up per app. From a script: `--volume premier-plan +5`, `--muet premier-plan`.
 
 **HDR from the command line** (v0.16.0): `--hdr basculer|activer|couper`, and `--hdr etat` answers with its exit code: 0 on, 1 off, 2 no HDR display.
@@ -53,6 +55,7 @@ Control.exe --micro <basculer|couper|activer>
 Control.exe --hud <basculer|afficher|masquer>
 Control.exe --volume <app|general|premier-plan> <0-100|+5|-5>   --muet <app|general|premier-plan>
 Control.exe --hdr <etat|basculer|activer|couper>
+Control.exe --entree <hdmi1|dp1|usbc|retour> [screen]   --sortie-app <app> <output|defaut>
 Control.exe --mode <2560x1440@144|retablir>
 Control.exe --alimentation <name|retablir>   --veille-dans <min>   --veille-fin-video   --annuler-veille
 Control.exe --anti-veille <min|non>
