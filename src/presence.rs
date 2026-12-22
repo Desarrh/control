@@ -1,7 +1,8 @@
 //! Présence : « Je reviens » (absent), calcul d'IA sans l'utilisateur, rituel du soir.
 //! Ici : les réglages et les décisions, testées sur un faux système. Ce qui touche aux autres
 //! modules (LED, micro, écran, scènes, HUD) est appliqué par `app.rs`.
-//! Sondage lent (15 s) seulement si l'absence ou le soir est activé : jamais de boucle serrée ;
+//! Sondage lent (15 s) seulement si l'absence ou le soir est activé, et chaque seconde le temps d'une
+//! absence (deux lectures en mémoire, pour que le micro revienne tout de suite) ;
 //! sinon toutes les 5 min, pour le temps de présence du jour (`presence.tsv`, contrat Centre →
 //! Bilan : une ligne `AAAA-MM-JJ<TAB>minutes` par jour, 400 jours, écrit au plus toutes les 5 min).
 
@@ -18,6 +19,8 @@ pub const SONDAGE: Duration = Duration::from_secs(15);
 pub const COMPTE: Duration = Duration::from_secs(300);
 /// Jours gardés dans `presence.tsv`.
 const JOURS: usize = 400;
+/// Pendant l'absence : attente avant de regarder si quelqu'un est revenu.
+const RETOUR: Duration = Duration::from_secs(1);
 
 /// Ce que le module demande à Windows (faux en essai : jamais de vraie pause, priorité ni
 /// fermeture).
@@ -31,6 +34,9 @@ pub trait Systeme: Send {
     fn inactif(&self) -> Duration;
     /// une fenêtre en plein écran (vidéo, jeu) est au premier plan
     fn plein_ecran(&self) -> bool;
+    /// quelqu'un regarde ou parle sans toucher au PC : lecture en cours (même en fenêtre), écran
+    /// tenu allumé par une vidéo, ou micro utilisé (appel)
+    fn occupe(&mut self) -> bool;
     /// charge du GPU (en %) des processus listés (clés d'exe), toutes cartes confondues
     fn gpu(&mut self, exes: &[String]) -> f32;
     /// met en pause ce qui joue ; renvoie les sessions mises en pause (pour reprendre)
@@ -185,7 +191,7 @@ impl Module {
         m
     }
 
-    fn avec(sys: Box<dyn Systeme>, r: Reglages) -> Self {
+    pub fn avec(sys: Box<dyn Systeme>, r: Reglages) -> Self {
         Module { r, compteur: Compteur::default(), fichier: None, sale: false, sys, verrou: false, absence: Absence::default(), calcul: None, ia_auto: false, soir: Soir::default(), medias: vec![] }
     }
 
@@ -199,15 +205,28 @@ impl Module {
         self.tick()
     }
 
+    /// Clavier ou souris touchés récemment.
+    fn actif(&self) -> bool {
+        self.sys.inactif() < Duration::from_secs(self.r.inactivite_min.max(1) as u64 * 60)
+    }
+
+    /// Absent, mais quelqu'un vient de toucher au PC : `tick` tout de suite.
+    pub fn revenu(&self) -> bool {
+        self.absent() && !self.verrou && self.sys.inactif() < SONDAGE * 2
+    }
+
     /// Prochaine vérification, et ce qu'il faut faire maintenant.
     pub fn tick(&mut self) -> Vec<Action> {
         let mut a = vec![];
         let now = self.sys.maintenant();
-        self.compter(now);
+        // (`occupe` en dernier : il interroge le panneau média et les micros, seulement au moment de
+        // décider si l'utilisateur part)
+        let present = !self.verrou && (self.actif() || self.sys.plein_ecran() || (!self.absent() && self.sys.occupe()));
+        self.compter(now, present);
         // --- absence
         if self.r.absent {
             let inactif = self.sys.inactif();
-            let parti = self.verrou || (inactif >= Duration::from_secs(self.r.inactivite_min.max(1) as u64 * 60) && !self.sys.plein_ecran());
+            let parti = !present;
             match (self.absence.depuis, parti) {
                 (None, true) => {
                     self.absence = Absence { depuis: Some(now), ecran: false };
@@ -268,14 +287,16 @@ impl Module {
 
     /// Faut-il un réveil régulier ?
     pub fn reveil(&self) -> Option<Duration> {
+        if self.absent() && !self.verrou {
+            return Some(RETOUR);
+        }
         Some(if self.r.absent || self.r.soir || self.ia_auto { SONDAGE } else { COMPTE })
     }
 
     /// Ajoute le temps écoulé depuis la mesure d'avant s'il y a quelqu'un (session ouverte, et
-    /// clavier ou souris récents ou plein écran), puis écrit au plus toutes les 5 min.
-    fn compter(&mut self, now: Instant) {
+    /// clavier ou souris récents, plein écran, vidéo ou appel), puis écrit au plus toutes les 5 min.
+    fn compter(&mut self, now: Instant, present: bool) {
         let jour = self.sys.jour();
-        let present = !self.verrou && !(self.sys.inactif() >= Duration::from_secs(self.r.inactivite_min.max(1) as u64 * 60) && !self.sys.plein_ecran());
         if jour != self.compteur.jour {
             // nouveau jour (ou démarrage) : finir l'ancien, reprendre le nouveau où il en était
             self.ecrire(true);
@@ -314,6 +335,15 @@ impl Module {
     /// sommeil d'ici le réveil). Un coucher après minuit (avant midi) appartient à la veille ;
     /// le réveil est le lendemain de la soirée.
     fn soiree(&self) -> Option<(u32, bool, u32, u32)> {
+        self.soiree_si(|we| self.r.jours[we])
+    }
+
+    /// Entre l'heure du coucher et celle du réveil, rappels activés ou non.
+    pub fn nuit(&self) -> bool {
+        self.soiree_si(|_| true).is_some()
+    }
+
+    fn soiree_si(&self, active: impl Fn(usize) -> bool) -> Option<(u32, bool, u32, u32)> {
         let (jour, h, m) = self.sys.local();
         let t = h * 60 + m;
         for (decalage, j) in [(0, jour), (1440, (jour + 6) % 7)] {
@@ -321,7 +351,7 @@ impl Module {
             let (Some(c), Some(rv)) = (minutes(&self.r.coucher[we]), minutes(&self.r.reveil[we])) else { continue };
             // minutes depuis le minuit du jour de la soirée
             let (c, rv, t) = (c + if c < 720 { 1440 } else { 0 }, rv + 1440, t + decalage);
-            if self.r.jours[we] && c <= t && t < rv {
+            if active(we) && c <= t && t < rv {
                 return Some((j, we == 1, t - c, rv - t));
             }
         }
@@ -487,17 +517,9 @@ impl Module {
                         None => sale |= ui.checkbox(&mut r.jours[we], "").changed(),
                         Some(k) => {
                             let champ = if k == 0 { &mut r.coucher[we] } else { &mut r.reveil[we] };
-                            let rep = {
-                                // taille imposée : la colonne de la grille (« Semaine ») ne doit pas la réduire
-                                let w = 60.0 * crate::dessin::texte(ui);
-                                ui.add_sized([w, ui.spacing().interact_size.y], egui::TextEdit::singleline(champ))
-                            };
-                            if rep.lost_focus() {
-                                if minutes(champ).is_none() {
-                                    crate::avis::erreur(tr!("Heure invalide : {h}", h = champ.clone()));
-                                }
-                                sale = true;
-                            }
+                            // taille imposée : la colonne de la grille (« Semaine ») ne doit pas la réduire
+                            let w = 60.0 * crate::dessin::texte(ui);
+                            sale |= crate::dessin::champ_heure(ui, (k, we), champ, w);
                         }
                     }
                 }
@@ -559,6 +581,8 @@ pub struct FauxEtat {
     pub plein_ecran: bool,
     pub gpu: f32,
     pub joue: bool,
+    /// un appel est en cours (micro utilisé)
+    pub appel: bool,
     pub pauses: u32,
     pub reprises: Vec<String>,
     pub fermes: Vec<String>,
@@ -580,6 +604,10 @@ impl Systeme for Faux {
     }
     fn plein_ecran(&self) -> bool {
         self.t.lock().unwrap().plein_ecran
+    }
+    fn occupe(&mut self) -> bool {
+        let t = self.t.lock().unwrap();
+        t.joue || t.appel
     }
     fn gpu(&mut self, _: &[String]) -> f32 {
         self.t.lock().unwrap().gpu
@@ -620,7 +648,6 @@ mod tests {
     #[test]
     fn absent_puis_retour() {
         let (mut p, t) = m();
-        t.lock().unwrap().joue = true;
         t.lock().unwrap().inactif = 60;
         assert!(p.tick().is_empty());
         // plein écran (vidéo, jeu) : jamais absent
@@ -628,20 +655,48 @@ mod tests {
         t.lock().unwrap().plein_ecran = true;
         assert!(p.tick().is_empty());
         t.lock().unwrap().plein_ecran = false;
+        assert_eq!(p.reveil(), Some(SONDAGE));
         assert_eq!(p.tick(), [Action::Partir]);
-        assert_eq!(t.lock().unwrap().pauses, 1);
+        // absent : on regarde chaque seconde si quelqu'un revient (le micro est coupé)
+        assert_eq!(p.reveil(), Some(RETOUR));
+        assert!(!p.revenu());
         // écran éteint après 5 min d'absence, une fois
         t.lock().unwrap().secondes = 301;
         assert_eq!(p.tick(), [Action::EteindreEcran]);
         assert!(p.tick().is_empty());
-        // retour : la lecture mise en pause par le Centre reprend
         t.lock().unwrap().inactif = 1;
+        assert!(p.revenu());
         assert_eq!(p.tick(), [Action::Revenir]);
+        // verrouillage : absent tout de suite, même actif et même pendant une lecture, mise en pause ;
+        // retour au déverrouillage : elle reprend
+        t.lock().unwrap().joue = true;
+        assert_eq!(p.session(true), [Action::Partir]);
+        assert_eq!(t.lock().unwrap().pauses, 1);
+        assert!(!p.revenu(), "session verrouillée : l'événement de Windows suffit");
+        assert_eq!(p.reveil(), Some(SONDAGE));
+        assert_eq!(p.session(false), [Action::Revenir]);
         assert_eq!(t.lock().unwrap().reprises, ["lecteur"]);
-        // verrouillage : absent tout de suite, même actif ; retour au déverrouillage
         assert_eq!(p.session(true), [Action::Partir]);
         assert_eq!(p.session(false), [Action::Revenir]);
         assert_eq!(t.lock().unwrap().reprises.len(), 1, "rien mis en pause la 2e fois : rien à reprendre");
+    }
+
+    /// Ni une vidéo en fenêtre ni un appel ne passent pour une absence.
+    #[test]
+    fn video_en_fenetre_et_appel() {
+        let (mut p, t) = m();
+        t.lock().unwrap().inactif = 3600;
+        t.lock().unwrap().joue = true;
+        assert!(p.tick().is_empty(), "vidéo en fenêtre");
+        assert_eq!(t.lock().unwrap().pauses, 0);
+        t.lock().unwrap().joue = false;
+        t.lock().unwrap().appel = true;
+        assert!(p.tick().is_empty(), "appel : le micro reste ouvert");
+        t.lock().unwrap().appel = false;
+        assert_eq!(p.tick(), [Action::Partir]);
+        // une vidéo ou un appel qui commence seul pendant l'absence ne fait revenir personne
+        t.lock().unwrap().appel = true;
+        assert!(p.tick().is_empty() && p.absent());
     }
 
     #[test]

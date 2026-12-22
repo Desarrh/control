@@ -50,10 +50,9 @@ fn go(args: &[String], audio: &dyn Audio, chemin: &Path) -> Result<String, Strin
                 "sortie par défaut".to_string()
             } else {
                 let o = choisir_sortie(&sorties, &o).filter(|_| !o.trim().is_empty()).ok_or_else(|| format!("sortie introuvable : {o}"))?;
-                let n = nom_court(&o.nom).to_string();
-                envoyer(audio, &sorties, s, Some(&n))?;
-                r.sorties_apps.insert(s.app.clone(), n.clone());
-                n
+                envoyer(audio, &sorties, s, Some(&o.nom))?;
+                r.sorties_apps.insert(s.app.clone(), o.nom.clone());
+                nom_montre(&sorties, &o.nom).to_string()
             };
             socle::settings::save_to(chemin, &r)?;
             Ok(format!("{} → {dit}", s.nom))
@@ -62,8 +61,12 @@ fn go(args: &[String], audio: &dyn Audio, chemin: &Path) -> Result<String, Strin
             let (q, v) = (arg(args, 1)?, arg(args, 2)?);
             if is_general(q) {
                 let (g, _) = audio.general()?;
+                let baisse = v.trim().starts_with('-');
                 let v = parse_volume(v, g).ok_or_else(|| format!("volume invalide : {v}"))?;
                 audio.set_general(v)?;
+                if v > 0.0 && !baisse {
+                    audio.set_general_muet(false)?;
+                }
                 return Ok(format!("général {} %", pct(v)));
             }
             let sessions = audio.sessions()?;
@@ -148,7 +151,7 @@ mod tests {
         assert_eq!(run(&a("--sortie hdmi"), &f, &p).0, 1);
         assert_eq!(run(&a("--sortie-app discord speakers"), &f, &p), (0, "Chat → Speakers".into()));
         assert_eq!(f.sessions().unwrap()[0].sortie.as_deref(), Some("enceintes"));
-        assert_eq!(socle::settings::load_from::<Reglages>(&p).sorties_apps.get("discord").map(String::as_str), Some("Speakers"));
+        assert_eq!(socle::settings::load_from::<Reglages>(&p).sorties_apps.get("discord").map(String::as_str), Some("Speakers (Realtek)"));
         assert_eq!(run(&a("--sortie-app discord defaut"), &f, &p).0, 0);
         assert_eq!(f.sessions().unwrap()[0].sortie, None);
         assert_eq!((run(&a("--sortie-app discord hdmi"), &f, &p).0, run(&a("--sortie-app discord"), &f, &p).0), (1, 1));

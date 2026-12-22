@@ -52,6 +52,11 @@ pub struct Module {
     plein: bool,
     /// action de la scène active (comme un profil valable partout)
     pub scene: Option<Action>,
+    /// luminosité réglée pendant un profil de jeu ou une scène : (lequel, état, dernière fois au
+    /// premier plan). Elle vaut tant qu'il dure et ne devient jamais un choix manuel.
+    temps: Vec<(String, Etat, Instant)>,
+    /// points retirés par les rappels du soir, jusqu'au matin ou au prochain réglage à la main
+    baisse: i32,
     /// vérifications prévues de la rampe (un jeu qui démarre, un écran rallumé ou une session
     /// déverrouillée la remettent parfois à zéro)
     verifs: Vec<Instant>,
@@ -70,6 +75,28 @@ pub struct Module {
     etat_ecrit: String,
     /// dernier niveau écrit dans `niveau-ecran.txt` (contrat avec les autres applis)
     niveau_ecrit: &'static str,
+}
+
+/// Les rappels du soir n'assombrissent jamais plus bas (position du curseur unique).
+const PLANCHER_RAPPEL: u8 = 30;
+/// Un jeu quitté des yeux plus longtemps oublie la luminosité réglée pendant qu'on y jouait.
+const OUBLI: Duration = Duration::from_secs(600);
+const SCENE: &str = "scène";
+
+/// Ce qu'il faut afficher et pourquoi.
+struct Calcul {
+    /// état voulu, profil, scène et rappels du soir compris
+    base: Etat,
+    rendu: Rendu,
+    /// où en est l'automatique
+    cible: Option<Cible>,
+    /// manuel ou automatique, sans profil ni scène
+    fond: Etat,
+    /// niveau de `base` et de `fond` (même assombris après minuit ou par un rappel)
+    niveau: Option<usize>,
+    niveau_fond: Option<usize>,
+    /// profil ou scène qui décide en ce moment
+    pourquoi: String,
 }
 
 /// Heure locale (Win32, sans dépendance).
@@ -123,6 +150,8 @@ impl Module {
             premier: None,
             plein: false,
             scene: None,
+            temps: vec![],
+            baisse: 0,
             verifs: vec![],
             verifie: Instant::now(),
             refuse: None,
@@ -155,6 +184,8 @@ impl Module {
     pub fn ecrans_changes(&mut self) {
         self.infos = self.hdr.lire();
         self.maj_orig();
+        // un écran qui vient de répondre prend la luminosité du moment
+        self.reappliquer();
     }
 
     /// Panneau ouvert : l'entrée a pu changer avec les boutons de l'écran.
@@ -262,9 +293,7 @@ impl Module {
 
     // --- décision --------------------------------------------------------------------------------
 
-    /// État de base (manuel ou automatique), rendu voulu avec les modificateurs du moment,
-    /// état de fond (sans profil ni scène) et pourquoi (pour le journal).
-    fn calcul(&mut self) -> (Etat, Rendu, Option<Cible>, Etat, String) {
+    fn calcul(&mut self) -> Calcul {
         let h = horloge();
         let auto = etat_auto(&self.r, h, self.orig);
         if let (Some(_), Some((_, _, c))) = (self.r.manuel, auto) {
@@ -281,30 +310,80 @@ impl Module {
             (None, None) => (Etat::JOUR, Etat::JOUR.rendu(), tr!("automatique coupé").to_string()),
         };
         let fond = base;
+        // (après minuit, Nuit est un peu assombrie : c'est toujours Nuit)
+        let niveau_fond = match (self.r.manuel, auto) {
+            (None, Some((_, _, c))) => Some(c.vers),
+            _ => self.r.niveaux.iter().position(|n| n.etat == fond),
+        };
+        let mut niveau = niveau_fond;
         // profil du jeu au premier plan, sinon scène active
-        let profil = self.premier.as_ref().and_then(|(exe, _)| profil_de(&self.r.profils, exe, self.plein).map(|p| (p.action.clone(), cle_exe(exe)))).filter(|(a, _)| *a != Action::Garder);
-        let profil = profil.map(|(a, exe)| (a, tr!("profil {exe}", exe = exe))).or_else(|| self.scene.clone().map(|a| (a, tr!("scène").to_string())));
-        if let Some((a, p)) = profil {
-            base = avec_profil(base, &a, &self.r.niveaux);
+        let source = self.source();
+        if let Some((cle, a)) = &source {
+            pourquoi = if cle == SCENE { tr!("scène").to_string() } else { tr!("profil {exe}", exe = cle) };
+            base = avec_profil(base, a, &self.r.niveaux);
+            // réglée à la main depuis
+            if let Some(t) = self.temps.iter_mut().find(|t| t.0 == *cle) {
+                t.2 = Instant::now();
+                base = t.1;
+            }
             rendu = base.rendu();
-            pourquoi = p;
+            niveau = self.r.niveaux.iter().position(|n| n.etat == base);
+        }
+        let scene = self.scene.is_some();
+        self.temps.retain(|t| if t.0 == SCENE { scene } else { t.2.elapsed() < OUBLI });
+        if self.baisse > 0 {
+            let p = rendu.position(self.orig);
+            let bas = (p as i32 - self.baisse).max(PLANCHER_RAPPEL as i32) as u8;
+            if bas < p {
+                base = base.avec_position(bas, self.orig);
+                rendu = Etat { teinte: Teinte::Neutre, zero_bleu: false, ..base }.rendu().teinte(&rendu);
+            }
         }
         if self.pause_fin.is_some_and(|t| t > Instant::now()) {
             rendu = Etat::JOUR.rendu();
             pourquoi = tr!("pause 1 min").to_string();
         }
-        (base, rendu, auto.map(|a| a.2), fond, pourquoi)
+        Calcul { base, rendu, cible: auto.map(|a| a.2), fond, niveau, niveau_fond, pourquoi }
     }
 
-    fn nom(&self, e: &Etat) -> String {
-        self.r.niveaux.iter().find(|n| n.etat == *e).map_or_else(|| texte_position(e.position(self.orig)), |n| nom_niveau(&n.nom).to_string())
+    /// Profil du jeu au premier plan, sinon scène active : ce qui remplace le niveau du moment.
+    fn source(&self) -> Option<(String, Action)> {
+        let profil = self.premier.as_ref().and_then(|(exe, _)| profil_de(&self.r.profils, exe, self.plein).map(|p| (cle_exe(exe), p.action.clone())));
+        profil.filter(|(_, a)| *a != Action::Garder).or_else(|| self.scene.clone().map(|a| (SCENE.to_string(), a)))
+    }
+
+    /// Scène commencée, remplacée ou finie : la luminosité réglée pendant l'ancienne est oubliée.
+    pub fn set_scene(&mut self, a: Option<Action>) {
+        if self.scene.is_some() || a.is_some() {
+            self.scene = a;
+            self.temps.retain(|t| t.0 != SCENE);
+            self.appliquer();
+        }
+    }
+
+    /// Rappel du soir : un peu plus sombre, jamais plus bas que `PLANCHER_RAPPEL`.
+    pub fn assombrir(&mut self, points: i32) {
+        self.baisse = (self.baisse + points).min(200);
+        self.appliquer();
+    }
+
+    /// Fin de la soirée, ou rituel fait.
+    pub fn oublier_rappels(&mut self) {
+        if std::mem::take(&mut self.baisse) > 0 {
+            self.appliquer();
+        }
+    }
+
+    fn nom(&self, e: &Etat, niveau: Option<usize>) -> String {
+        niveau.and_then(|i| self.r.niveaux.get(i)).map_or_else(|| texte_position(e.position(self.orig)), |n| nom_niveau(&n.nom).to_string())
     }
 
     /// Calcule l'état voulu ; s'il change, fondu vers lui (sauf urgence), puis une étape.
     pub fn appliquer(&mut self) {
-        let (base, rendu, cible, fond, pourquoi) = self.calcul();
-        self.ecrire_niveau(&fond);
-        let note = format!("{} · {pourquoi}", if self.pause_fin.is_some_and(|t| t > Instant::now()) { tr!("Jour").to_string() } else { self.nom(&base) });
+        let c = self.calcul();
+        let rendu = c.rendu;
+        self.ecrire_niveau(&c);
+        let note = format!("{} · {}", if self.pause_fin.is_some_and(|t| t > Instant::now()) { tr!("Jour").to_string() } else { self.nom(&c.base, c.niveau) }, c.pourquoi);
         if note != self.note {
             crate::journal::noter(tr!("écran"), &note);
             self.note = note;
@@ -317,7 +396,7 @@ impl Module {
         }
         self.instant = false;
         self.avancer();
-        self.ecrire_etat(&base, &rendu, cible);
+        self.ecrire_etat(&c);
     }
 
     /// Une étape du fondu (ou l'état voulu s'il n'y en a pas).
@@ -365,7 +444,6 @@ impl Module {
     pub fn recharger(&mut self) {
         self.ecran.recharger();
         self.ecrans_changes();
-        self.reappliquer();
     }
 
     fn neutre(&self, r: &Rendu) -> bool {
@@ -395,9 +473,9 @@ impl Module {
     /// `niveau-ecran.txt` (une ligne `jour` / `soir` / `nuit`) pour l'habillage des autres
     /// applis : niveau de fond (sans profil de jeu ni scène, comme les LED), écrit au démarrage
     /// puis seulement quand il change (comparé en mémoire : rien au repos), de façon atomique.
-    fn ecrire_niveau(&mut self, fond: &Etat) {
-        let nom = self.r.niveaux.iter().find(|n| n.etat == *fond).map(|n| n.nom.as_str());
-        let n = niveau_ecran(nom, fond);
+    fn ecrire_niveau(&mut self, c: &Calcul) {
+        let nom = c.niveau_fond.and_then(|i| self.r.niveaux.get(i)).map(|n| n.nom.as_str());
+        let n = niveau_ecran(nom, &c.fond);
         if n == self.niveau_ecrit {
             return;
         }
@@ -411,8 +489,9 @@ impl Module {
     }
 
     /// `etat.json` pour `--etat --json` (Stream Deck, Lanceur).
-    fn ecrire_etat(&mut self, base: &Etat, rendu: &Rendu, cible: Option<Cible>) {
-        let niveau = self.r.niveaux.iter().find(|n| n.etat == *base).map(|n| n.nom.clone());
+    fn ecrire_etat(&mut self, c: &Calcul) {
+        let (base, rendu) = (&c.base, &c.rendu);
+        let niveau = c.niveau.and_then(|i| self.r.niveaux.get(i)).map(|n| n.nom.clone());
         let j = serde_json::json!({
             "niveau": niveau,
             "luminosite": (rendu.gain[0] * 100.0).round(),
@@ -421,7 +500,7 @@ impl Module {
             "zero_bleu": base.zero_bleu,
             "auto": self.r.auto.actif,
             "manuel": self.r.manuel.is_some(),
-            "prochaine": cible.map(|c| heure(c.prochaine.0)),
+            "prochaine": c.cible.map(|c| heure(c.prochaine.0)),
             "voie": format!("{:?}", self.voie),
         })
         .to_string();
@@ -434,9 +513,9 @@ impl Module {
 
     /// Une ligne : niveau actuel et prochaine bascule.
     pub fn resume(&mut self) -> String {
-        let (base, _, cible, _, _) = self.calcul();
-        let nom = self.r.niveaux.iter().find(|n| n.etat == base).map_or_else(|| texte_position(base.position(self.orig)), |n| nom_niveau(&n.nom).to_string());
-        match (cible, self.r.manuel.is_some()) {
+        let c = self.calcul();
+        let nom = self.nom(&c.base, c.niveau);
+        match (c.cible, self.r.manuel.is_some()) {
             (Some(c), false) if c.t < 1.0 => tr!("{nom} (transition {t} %)", nom = nom, t = (c.t * 100.0) as u32),
             (Some(c), m) => {
                 let suite = tr!("{niveau} à {h}", niveau = nom_niveau(&self.r.niveaux[c.prochaine.1].nom), h = heure(c.prochaine.0));
@@ -450,25 +529,36 @@ impl Module {
         self.sale = true;
     }
 
-    /// Choix manuel (raccourci, panneau, CLI).
+    /// Réglage à la main (raccourci, panneau, CLI). Pendant un profil de jeu ou une scène, il se
+    /// voit tout de suite et s'oublie avec eux ; sinon il tient jusqu'à la bascule suivante.
     pub fn choisir(&mut self, e: Etat) {
+        self.baisse = 0;
+        self.pause_fin = None;
+        if let Some((cle, _)) = self.source() {
+            self.temps.retain(|t| t.0 != cle);
+            self.temps.push((cle, e, Instant::now()));
+            return self.appliquer();
+        }
+        self.choisir_fond(e);
+    }
+
+    /// Choix manuel, sans regarder le profil ni la scène.
+    fn choisir_fond(&mut self, e: Etat) {
         let h = horloge();
         self.r.manuel_cle = etat_auto(&self.r, h, self.orig).map_or(0, |(_, _, c)| h.epoch_min - c.depuis as i64);
         self.r.manuel = Some(e);
-        self.pause_fin = None;
         self.marquer();
         self.appliquer();
     }
 
     pub fn base(&mut self) -> Etat {
-        self.calcul().0
+        self.calcul().base
     }
 
     /// Niveau automatique ou choisi, sans profil de jeu ni scène (les LED le suivent : un jeu
     /// au premier plan ne doit pas les rallumer).
     pub fn niveau_de_fond(&mut self) -> Option<String> {
-        let f = self.calcul().3;
-        self.r.niveaux.iter().find(|n| n.etat == f).map(|n| n.nom.clone())
+        self.calcul().niveau_fond.and_then(|i| self.r.niveaux.get(i)).map(|n| n.nom.clone())
     }
 
     /// Niveau prévu à cette heure, même si l'utilisateur a choisi autre chose.
@@ -488,10 +578,9 @@ impl Module {
         self.choisir(b.avec_position(p.max(3), self.orig));
     }
 
-    /// Indice du niveau actuel, s'il correspond exactement à un niveau.
+    /// Indice du niveau actuel (None : luminosité réglée entre deux niveaux).
     pub fn niveau_actuel(&mut self) -> Option<usize> {
-        let b = self.base();
-        self.r.niveaux.iter().position(|n| n.etat == b)
+        self.calcul().niveau
     }
 
     pub fn niveau(&mut self, i: usize) -> String {
@@ -522,7 +611,15 @@ impl Module {
         for id in entree::avant().keys() {
             self.ecran.entree(id, Voulu::Retour);
         }
-        self.choisir(Etat::JOUR);
+        self.pause_fin = None;
+        self.baisse = 0;
+        self.temps.clear();
+        self.choisir_fond(Etat::JOUR);
+        // un profil de jeu au premier plan ne garde pas l'écran sombre
+        if self.source().is_some() {
+            self.instant = true;
+            self.choisir(Etat::JOUR);
+        }
         // renvoyé même si rien n'a changé (l'urgence a pu passer à côté)
         if let Some(r) = self.voulu {
             self.envoyer(r);
@@ -621,7 +718,7 @@ impl Module {
         if self.fondu.is_some() {
             reveil = reveil.min(Duration::from_millis((self.r.fondu_ms / PAS_FONDU).max(15) as u64));
         }
-        if let (Some(c), None) = (self.calcul().2, self.r.manuel)
+        if let (Some(c), None) = (self.calcul().cible, self.r.manuel)
             && c.t < 1.0 {
                 reveil = reveil.min(Duration::from_secs(5));
             }
@@ -661,6 +758,7 @@ impl Module {
         }
         self.ecran.regler(&Default::default());
         self.ecran.appliquer(&Etat::JOUR.rendu());
+        self.ecran.finir(Duration::from_secs(2));
         let _ = std::fs::remove_file(dossier().join("etat.json"));
     }
 
@@ -737,13 +835,13 @@ impl Module {
     fn dessiner(&mut self, ui: &mut Ui, pal: &Colors, act: &mut Vec<Act>) {
         let largeur = ui.available_width().min(720.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        let base = self.base();
+        let (base, niveau) = { let c = self.calcul(); (c.base, c.niveau) };
         // niveaux : seul le clic change l'écran (pas d'aperçu au survol : trop brusque)
         ui.horizontal(|ui| {
             let n = self.r.niveaux.len().max(1) as f32;
             let w = (largeur - 8.0 * (n - 1.0)) / n;
             for (i, niv) in self.r.niveaux.iter().enumerate() {
-                let r = ui.add_sized([w, crate::dessin::haut(ui, 40.0)], egui::Button::selectable(niv.etat == base, nom_niveau(&niv.nom)));
+                let r = ui.add_sized([w, crate::dessin::haut(ui, 40.0)], egui::Button::selectable(niveau == Some(i), nom_niveau(&niv.nom)));
                 if r.clicked() {
                     act.push(Act::Niveau(i));
                 }
@@ -875,8 +973,8 @@ impl Module {
         });
         let champ = |ui: &mut Ui, s: &mut String, label: &str| -> bool {
             ui.label(egui::RichText::new(label).color(pal.muted));
-            let r = ui.add(egui::TextEdit::singleline(s).desired_width(58.0 * crate::dessin::texte(ui)));
-            r.changed() && parse_heure(s).is_some()
+            let l = 58.0 * crate::dessin::texte(ui);
+            crate::dessin::champ_heure(ui, label, s, l)
         };
         ui.horizontal(|ui| {
             if a.mode == Mode::HeurePerso {
@@ -1084,6 +1182,80 @@ mod tests {
         f.borrow_mut().dernier = None;
         a.reappliquer();
         assert!(f.borrow().dernier.is_some());
+    }
+
+    /// Après minuit, Nuit est un peu assombrie : c'est toujours Nuit, et le niveau suivant Grotte.
+    #[test]
+    fn niveau_suivant_apres_minuit() {
+        if horloge().minute >= 1437 {
+            return;
+        }
+        let (mut a, _f) = app();
+        (a.r.auto.actif, a.r.auto.transition_min) = (true, 0);
+        (a.r.auto.nuit, a.r.auto.soir, a.r.auto.matin) = ("00:00".into(), "23:58".into(), "23:59".into());
+        a.appliquer();
+        assert!(horloge().minute < 10 || a.calcul().fond != a.r.niveaux[2].etat, "assombrie");
+        assert_eq!(a.niveau_actuel(), Some(2));
+        assert_eq!((a.suivant(), a.suivant()), ("Grotte".into(), "Jour".into()));
+    }
+
+    /// La luminosité réglée pendant un jeu ou une scène ne devient pas celle de la journée.
+    #[test]
+    fn luminosite_reglee_pendant_un_jeu() {
+        let (mut a, f) = app();
+        a.niveau(2);
+        let nuit = f.borrow().dernier.unwrap();
+        a.r.profils = vec![Profil { exe: "jeu.exe".into(), plein_ecran: false, action: Action::Couper }];
+        a.premier_plan(r"C:\x\Jeu.exe".into(), 0);
+        assert!(f.borrow().dernier.unwrap().neutre());
+        a.regler_position(60);
+        assert_eq!(a.position(), 60);
+        // un tour ailleurs, puis retour au jeu : le réglage est encore là
+        a.premier_plan(r"C:\x\autre.exe".into(), 0);
+        assert_eq!(f.borrow().dernier.unwrap(), nuit);
+        a.premier_plan(r"C:\x\Jeu.exe".into(), 0);
+        assert_eq!(a.position(), 60);
+        a.premier_plan(r"C:\x\autre.exe".into(), 0);
+        assert_eq!((f.borrow().dernier.unwrap(), a.r.manuel.is_some()), (nuit, true));
+        // scène : oubliée avec elle
+        a.set_scene(Some(Action::Couper));
+        a.regler_position(50);
+        assert_eq!(a.position(), 50);
+        a.set_scene(None);
+        assert_eq!(f.borrow().dernier.unwrap(), nuit);
+        a.set_scene(Some(Action::Couper));
+        assert!(f.borrow().dernier.unwrap().neutre());
+    }
+
+    /// Des rappels à répétition ne rendent pas l'écran illisible, et le lendemain tout revient.
+    #[test]
+    fn rappels_du_soir() {
+        let (mut a, f) = app();
+        a.regler_position(80);
+        let avant = f.borrow().dernier.unwrap();
+        for _ in 0..12 {
+            a.assombrir(15);
+        }
+        assert_eq!(a.position(), PLANCHER_RAPPEL);
+        a.oublier_rappels();
+        assert_eq!(f.borrow().dernier.unwrap(), avant);
+        // déjà plus sombre que le plancher : on n'éclaircit pas
+        a.regler_position(12);
+        a.assombrir(15);
+        assert_eq!(a.position(), 12);
+    }
+
+    /// « Urgence » avec un profil de jeu sombre au premier plan.
+    #[test]
+    fn urgence_pendant_un_jeu_sombre() {
+        let (mut a, f) = app();
+        a.r.profils = vec![Profil { exe: "jeu.exe".into(), plein_ecran: false, action: Action::Niveau("Grotte".into()) }];
+        a.premier_plan(r"C:\x\Jeu.exe".into(), 0);
+        assert!(!f.borrow().dernier.unwrap().neutre());
+        a.urgence();
+        assert!(f.borrow().dernier.unwrap().neutre());
+        a.reappliquer();
+        assert!(f.borrow().dernier.unwrap().neutre(), "et ça tient");
     }
 
     #[test]

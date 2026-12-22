@@ -392,7 +392,7 @@ impl Runner {
         }
         if !commande || (de.is_none() && reste.is_empty()) {
             self.show(false);
-        } else {
+        } else if code == 0 {
             self.dire(t);
         }
         self.redraw();
@@ -627,7 +627,14 @@ impl ApplicationHandler<UserEvent> for Runner {
                     son::veille::Signal::Peripheriques => {
                         // un casque Bluetooth vient peut-être d'arriver ou de partir
                         batteries::reveiller();
+                        a.micro.peripheriques();
                         a.son.peripheriques()
+                    }
+                    son::veille::Signal::General(v, muet) => {
+                        if a.son.general_change(v, muet) {
+                            a.maj_tray();
+                        }
+                        None
                     }
                 };
                 if let Some(t) = t {
@@ -666,7 +673,7 @@ impl ApplicationHandler<UserEvent> for Runner {
             // messages déposés hors de l'interface : à montrer
             if !a.visible {
                 for (g, t) in avis::prendre() {
-                    if g == avis::Genre::Alerte { tray::toast_long(&t) } else { tray::toast(&t) }
+                    if matches!(g, avis::Genre::Alerte | avis::Genre::Erreur) { tray::toast_long(&t) } else { tray::toast(&t) }
                 }
             }
         }

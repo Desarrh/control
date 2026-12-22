@@ -168,6 +168,44 @@ pub fn rond(ui: &Ui, c: egui::Pos2, rayon: f32, fond: Color32, icone: Icon, tail
     icons::paint(ui.painter(), Rect::from_center_size(c, vec2(taille, taille)), icone, c_icone);
 }
 
+/// Bouton de l'action attendue, aux couleurs de l'accent.
+pub fn primaire(p: &Palette, texte: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(texte).color(p.on_accent)).fill(p.accent)
+}
+
+/// Champ de texte pris à la sortie seulement (Entrée, Tab, clic ailleurs) : rien ne change pendant la
+/// frappe. `lire` donne la valeur à garder, ou le message d'erreur ; alors l'ancienne revient. Échap
+/// abandonne. Vrai si la valeur a changé.
+pub fn champ(ui: &mut Ui, id: impl egui::AsIdSalt, v: &mut String, largeur: f32, lire: impl Fn(&str) -> Result<String, String>) -> bool {
+    let id = ui.make_persistent_id(id);
+    let mut t = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| v.clone());
+    let r = ui.add_sized([largeur, ui.spacing().interact_size.y], egui::TextEdit::singleline(&mut t).id(id));
+    if r.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, t));
+        return false;
+    }
+    ui.data_mut(|d| d.remove::<String>(id));
+    if !r.lost_focus() || t == *v || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return false;
+    }
+    match lire(&t) {
+        Ok(n) => {
+            let change = n != *v;
+            *v = n;
+            change
+        }
+        Err(e) => {
+            crate::avis::erreur(e);
+            false
+        }
+    }
+}
+
+/// « 21:00 », « 7h30 » ou « 23 », écrit « HH:MM » à la sortie du champ.
+pub fn champ_heure(ui: &mut Ui, id: impl egui::AsIdSalt, v: &mut String, largeur: f32) -> bool {
+    champ(ui, id, v, largeur, |t| crate::ecran::model::parse_heure(t).map(crate::ecran::model::heure).ok_or_else(|| socle::tr!("Heure invalide : {h}", h = t)))
+}
+
 /// Filet horizontal fin sur toute la largeur.
 pub fn filet(ui: &mut Ui) {
     let y = ui.cursor().min.y;
@@ -250,4 +288,45 @@ pub fn espacements(ctx: &egui::Context) {
         s.spacing.button_padding = vec2(12.0, 6.0);
         s.spacing.interact_size.y = 28.0;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rien ne change pendant la frappe ; Entrée prend l'heure, une heure invalide rend l'ancienne.
+    #[test]
+    fn heure_prise_a_la_sortie_du_champ() {
+        let ctx = egui::Context::default();
+        let mut v = "21:00".to_string();
+        let mut image = |v: &mut String, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0))), focused: true, events, ..Default::default() };
+            let mut change = false;
+            ctx.run_ui(raw, |ui| change |= champ_heure(ui, "h", v, 120.0)).textures_delta.clear();
+            change
+        };
+        let touche = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let clic = |bas| egui::Event::PointerButton { pos: pos2(40.0, 14.0), button: egui::PointerButton::Primary, pressed: bas, modifiers: Default::default() };
+        // clic, tout effacer, taper le texte, puis sortir
+        let mut saisir = |v: &mut String, t: &str, sortie| {
+            image(v, vec![egui::Event::PointerMoved(pos2(40.0, 14.0))]);
+            image(v, vec![clic(true)]);
+            image(v, vec![clic(false), touche(egui::Key::End)]);
+            for _ in 0..8 {
+                image(v, vec![touche(egui::Key::Backspace), touche(egui::Key::Delete)]);
+            }
+            for c in t.chars() {
+                assert!(!image(v, vec![egui::Event::Text(c.into())]), "pendant la frappe");
+            }
+            image(v, vec![touche(sortie)])
+        };
+        assert!(saisir(&mut v, "7h30", egui::Key::Enter));
+        assert_eq!(v, "07:30");
+        assert!(!saisir(&mut v, "25:00", egui::Key::Enter));
+        assert_eq!(v, "07:30", "heure invalide");
+        assert!(!saisir(&mut v, "9:15", egui::Key::Escape));
+        assert_eq!(v, "07:30", "abandon");
+        assert!(saisir(&mut v, "2", egui::Key::Tab));
+        assert_eq!(v, "02:00");
+    }
 }

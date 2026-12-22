@@ -31,6 +31,11 @@ fn retenir(sur: &[&str], choisie: Option<&str>, defaut: &str) -> Vec<bool> {
     sur.iter().map(|s| voulue.is_none_or(|v| *s == v)).collect()
 }
 
+/// La sortie des appels change avec la sortie normale tant qu'elles sont la même.
+fn appels_suivent(normale: Option<&str>, appels: Option<&str>) -> bool {
+    appels.is_none() || normale == appels
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sortie {
     pub id: String,
@@ -44,6 +49,7 @@ pub trait Audio {
     fn set_muet(&self, app: &str, m: bool) -> Result<(), String>;
     /// volume et sourdine de la sortie par défaut
     fn general(&self) -> Result<(f32, bool), String>;
+    /// volume seul : la sourdine ne bouge pas
     fn set_general(&self, v: f32) -> Result<(), String>;
     fn set_general_muet(&self, m: bool) -> Result<(), String>;
     fn sorties(&self) -> Result<Vec<Sortie>, String>;
@@ -96,6 +102,11 @@ impl Faux {
         }))
     }
 
+    /// Son de Windows indisponible : rien à montrer, plutôt qu'un jeu d'essai.
+    pub fn vide() -> Self {
+        Faux(Mutex::new(EtatFaux::default()))
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut EtatFaux) -> T) -> T {
         f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -127,12 +138,7 @@ impl Audio for Faux {
         Ok(self.with(|e| (e.general, e.muet)))
     }
     fn set_general(&self, v: f32) -> Result<(), String> {
-        self.with(|e| {
-            e.general = v.clamp(0.0, 1.0);
-            if v > 0.0 {
-                e.muet = false;
-            }
-        });
+        self.with(|e| e.general = v.clamp(0.0, 1.0));
         Ok(())
     }
     fn set_general_muet(&self, m: bool) -> Result<(), String> {
@@ -432,13 +438,7 @@ pub mod wasapi {
         fn set_general(&self, v: f32) -> Result<(), String> {
             let v = v.clamp(0.0, 1.0);
             let e = self.endpoint().map_err(|e| e.to_string())?;
-            unsafe {
-                e.SetMasterVolumeLevelScalar(v, std::ptr::null()).map_err(|e| e.to_string())?;
-                if v > 0.0 {
-                    e.SetMute(false, std::ptr::null()).map_err(|e| e.to_string())?;
-                }
-            }
-            Ok(())
+            unsafe { e.SetMasterVolumeLevelScalar(v, std::ptr::null()).map_err(|e| e.to_string()) }
         }
 
         fn set_general_muet(&self, m: bool) -> Result<(), String> {
@@ -462,7 +462,10 @@ pub mod wasapi {
         }
 
         fn set_sortie(&self, id: &str) -> Result<(), String> {
-            policy::set_default(id)?;
+            // sortie des appels : elle suit, sauf si l'utilisateur l'a mise ailleurs dans Windows
+            let id_de = |role| unsafe { self.en.GetDefaultAudioEndpoint(eRender, role).and_then(|d| d.GetId()) }.map(take).ok();
+            let appels = super::appels_suivent(id_de(eConsole).as_deref(), id_de(eCommunications).as_deref());
+            policy::set_default(id, appels)?;
             self.vider();
             Ok(())
         }
@@ -589,7 +592,7 @@ pub mod wasapi {
             set_default_endpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT,
         }
 
-        pub fn set_default(id: &str) -> Result<(), String> {
+        pub fn set_default(id: &str, appels: bool) -> Result<(), String> {
             let id = HSTRING::from(id);
             let r = || -> windows::core::Result<()> {
                 unsafe {
@@ -598,7 +601,7 @@ pub mod wasapi {
                     unk.query(&IID, &mut raw).ok()?;
                     let pc = IUnknown::from_raw(raw);
                     let vtbl = &**(pc.as_raw() as *const *const Vtbl);
-                    for role in [eConsole, eMultimedia, eCommunications] {
+                    for role in [eConsole, eMultimedia].into_iter().chain(appels.then_some(eCommunications)) {
                         (vtbl.set_default_endpoint)(pc.as_raw(), PCWSTR(id.as_ptr()), role).ok()?;
                     }
                     Ok(())
@@ -650,6 +653,14 @@ mod tests {
         assert_eq!(super::retenir(&sur, Some("tv"), "casque"), [false, true]);
         assert_eq!(super::retenir(&sur, Some("partie"), "casque"), [true, false]);
         assert_eq!(super::retenir(&sur, None, "autre"), [true, true]);
+    }
+
+    /// Une sortie d'appels réglée à part dans Windows n'est pas écrasée.
+    #[test]
+    fn sortie_des_appels() {
+        assert!(super::appels_suivent(Some("casque"), Some("casque")));
+        assert!(super::appels_suivent(Some("casque"), None));
+        assert!(!super::appels_suivent(Some("enceintes"), Some("casque")));
     }
 
     #[test]

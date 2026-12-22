@@ -4,6 +4,7 @@
 //! Le raccourci d'urgence remet l'écran à la normale ici même, sans attendre l'interface.
 //! Jamais démarré en mode test (règle n° 0).
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::*;
@@ -95,14 +96,47 @@ impl Item {
 /// Raccourci global : (modificateurs MOD_*, touche virtuelle, répétition permise).
 pub type Touche = (u32, u32, bool);
 
+/// Un message près de l'horloge.
+#[derive(Clone, Debug, PartialEq)]
+struct Message {
+    texte: String,
+    /// réponse à un geste (« Volume 42 % ») : le suivant prend sa place. Sinon il attend son tour.
+    court: bool,
+}
+
+/// Ajoute un message ; vrai s'il faut le montrer tout de suite. Une réponse à un geste remplace la
+/// précédente, jamais une erreur que l'utilisateur est en train de lire.
+fn ajouter(file: &mut VecDeque<Message>, m: Message) -> bool {
+    if !m.court && file.iter().any(|x| x.texte == m.texte) {
+        return false;
+    }
+    match (file.front(), m.court) {
+        (None, _) => file.push_back(m),
+        (Some(p), _) if p.court => {
+            file.pop_front();
+            file.push_front(m);
+        }
+        (_, true) => {
+            file.retain(|x| !x.court);
+            file.push_back(m);
+            return false;
+        }
+        (_, false) => {
+            file.push_back(m);
+            return false;
+        }
+    }
+    true
+}
+
 type Sink = Box<dyn Fn(Event) + Send>;
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
 static HWND_TRAY: AtomicIsize = AtomicIsize::new(0);
 static HWND_TOAST: AtomicIsize = AtomicIsize::new(0);
 static TIP: Mutex<String> = Mutex::new(String::new());
 static PASTILLE: AtomicU32 = AtomicU32::new(Pastille::Aucune as u32);
-static TOAST: Mutex<String> = Mutex::new(String::new());
-static TOAST_MS: AtomicU32 = AtomicU32::new(1400);
+/// messages près de l'horloge : le premier est à l'écran
+static TOASTS: Mutex<VecDeque<Message>> = Mutex::new(VecDeque::new());
 static MENU: Mutex<Vec<Item>> = Mutex::new(Vec::new());
 static RACCOURCIS: Mutex<Vec<Touche>> = Mutex::new(Vec::new());
 /// indice du raccourci d'urgence (usize::MAX : aucun)
@@ -451,7 +485,11 @@ fn toast_montrer() {
     if h.is_null() {
         return;
     }
-    let texte = TOAST.lock().map(|t| t.clone()).unwrap_or_default();
+    let Some(m) = TOASTS.lock().ok().and_then(|t| t.front().cloned()) else {
+        unsafe { ShowWindow(h, SW_HIDE) };
+        return;
+    };
+    let (texte, delai) = (m.texte, if m.court { 1400 } else { 6000 });
     unsafe {
         let dc = GetDC(h);
         let f = police();
@@ -468,7 +506,7 @@ fn toast_montrer() {
         let m = 12 * k / 96;
         SetWindowPos(h, HWND_TOPMOST, r - pw - m, b - ph - m, pw, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(h, std::ptr::null(), 1);
-        SetTimer(h, 1, TOAST_MS.load(Ordering::Relaxed), None);
+        SetTimer(h, 1, delai, None);
     }
 }
 
@@ -488,7 +526,7 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                 let old = SelectObject(dc, f as _);
                 SetBkMode(dc, TRANSPARENT as _);
                 SetTextColor(dc, 0x00F4ECE7);
-                let mut w = wide(&TOAST.lock().map(|t| t.clone()).unwrap_or_default());
+                let mut w = wide(&TOASTS.lock().ok().and_then(|t| t.front().map(|m| m.texte.clone())).unwrap_or_default());
                 DrawTextW(dc, w.as_mut_ptr(), -1, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
                 SelectObject(dc, old);
                 DeleteObject(f as _);
@@ -497,7 +535,10 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             WM_TIMER => {
                 KillTimer(hwnd, 1);
-                ShowWindow(hwnd, SW_HIDE);
+                if let Ok(mut t) = TOASTS.lock() {
+                    t.pop_front();
+                }
+                toast_montrer(); // le suivant, ou plus rien
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -573,22 +614,20 @@ pub fn set_pastille(p: Pastille) {
     }
 }
 
-/// Petit toast discret près de l'horloge (sans son, sans focus).
+/// Petit toast discret près de l'horloge (sans son, sans focus), en réponse à un geste.
 pub fn toast(text: &str) {
-    toast_ms(text, 1400);
+    message(text, true);
 }
 
-/// Le même, assez longtemps pour être lu quand personne ne l'attend.
+/// Erreur, ou message que personne n'attend : assez long pour être lu, à son tour.
 pub fn toast_long(text: &str) {
-    toast_ms(text, 6000);
+    message(text, false);
 }
 
-fn toast_ms(text: &str, ms: u32) {
-    TOAST_MS.store(ms, Ordering::Relaxed);
-    if let Ok(mut t) = TOAST.lock() {
-        *t = text.to_string();
+fn message(text: &str, court: bool) {
+    if TOASTS.lock().is_ok_and(|mut t| ajouter(&mut t, Message { texte: text.to_string(), court })) {
+        post(WM_SHOW_TOAST, 0, 0);
     }
-    post(WM_SHOW_TOAST, 0, 0);
 }
 
 pub fn set_menu(items: Vec<Item>) {
@@ -612,18 +651,52 @@ pub fn set_parler(vk: u32) {
     post(WM_SET_PARLER, 0, 0);
 }
 
-/// Prévient (`Event::Fin`) quand le processus se termine. Thread endormi, pas de sondage.
+/// Prévient (`Event::Fin`) quand le processus se termine. Thread endormi, pas de sondage ; un jeu
+/// protégé refuse cette attente : son existence est alors vérifiée toutes les 15 s.
 pub fn attendre_fin(pid: u32) {
     use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    let _ = std::thread::Builder::new().name("fin-jeu".into()).spawn(move || unsafe {
-        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if h.is_null() {
-            return;
+    let _ = std::thread::Builder::new().name("fin-jeu".into()).spawn(move || {
+        // SAFETY : poignée ouverte et fermée ici
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                guetter(std::time::Duration::from_secs(15), || nom_du_processus(pid));
+            } else {
+                WaitForSingleObject(h, INFINITE);
+                CloseHandle(h);
+            }
         }
-        WaitForSingleObject(h, INFINITE);
-        CloseHandle(h);
         send(Event::Fin(pid));
     });
+}
+
+/// Attend que le programme de ce numéro ne soit plus là (ou que le numéro serve à un autre).
+fn guetter(pas: std::time::Duration, nom: impl Fn() -> Option<String>) {
+    let debut = nom();
+    while debut.is_some() && nom() == debut {
+        std::thread::sleep(pas);
+    }
+}
+
+/// Nom de l'exe d'un processus, même protégé (liste des processus de Windows).
+fn nom_du_processus(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    // SAFETY : instantané fermé ici, structure locale de taille indiquée
+    unsafe {
+        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if s == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(s, &mut e) != 0;
+        while ok && e.th32ProcessID != pid {
+            ok = Process32NextW(s, &mut e) != 0;
+        }
+        CloseHandle(s);
+        let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+        ok.then(|| String::from_utf16_lossy(&e.szExeFile[..n]))
+    }
 }
 
 pub fn stop() {
@@ -818,5 +891,41 @@ mod tests_run {
         assert!(!super::run_a_migrer(r#""C:\Dev\centre\dist\Control.exe" --demarrage"#, exe));
         assert!(!super::run_a_migrer(r#""C:\Autre\Truc.exe""#, exe));
         assert!(!super::run_a_migrer(r#""C:\Dev\centre\dist\Centre.exe" --demarrage"#, std::path::Path::new(r"C:\Dev\centre\dist\Centre.exe")));
+    }
+}
+
+#[cfg(test)]
+mod tests_messages {
+    use super::*;
+
+    /// Une erreur reste lisible, un geste ne l'efface pas, les réponses se remplacent.
+    #[test]
+    fn erreur_puis_volume() {
+        let mut f = VecDeque::new();
+        let m = |t: &str, court| Message { texte: t.into(), court };
+        assert!(ajouter(&mut f, m("Volume 42 %", true)));
+        assert!(ajouter(&mut f, m("Volume 46 %", true)), "la réponse suivante prend la place");
+        assert!(ajouter(&mut f, m("Plan refusé", false)), "l'erreur aussi");
+        assert!(!ajouter(&mut f, m("Volume 50 %", true)));
+        assert!(!ajouter(&mut f, m("Volume 54 %", true)));
+        assert!(!ajouter(&mut f, m("Sortie introuvable", false)));
+        assert!(!ajouter(&mut f, m("Plan refusé", false)), "déjà à l'écran");
+        let v: Vec<&str> = f.iter().map(|x| x.texte.as_str()).collect();
+        assert_eq!(v, ["Plan refusé", "Volume 54 %", "Sortie introuvable"]);
+    }
+
+    /// Jeu protégé (poignée refusée) : sa fin est vue quand même, numéro réutilisé compris.
+    #[test]
+    fn fin_d_un_jeu_protege() {
+        for fin in [None, Some("autre.exe".to_string())] {
+            let n = std::cell::Cell::new(0);
+            guetter(std::time::Duration::ZERO, || {
+                n.set(n.get() + 1);
+                if n.get() < 5 { Some("jeu.exe".into()) } else { fin.clone() }
+            });
+            assert_eq!(n.get(), 5);
+        }
+        assert!(nom_du_processus(std::process::id()).is_some_and(|n| n.to_lowercase().starts_with("control")));
+        assert_eq!(nom_du_processus(u32::MAX), None);
     }
 }

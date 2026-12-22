@@ -9,3 +9,5 @@ Rétablir = Restore
 FAVORIS = FAVORITES
 Aucun favori : ajoute le mode actuel pour y passer en un clic. = No favorites yet. Add the current mode to switch to it in one click.
 TOUS LES MODES = ALL MODES
+Garder ({n} s) = Keep ({n} s)
+Revenir = Revert

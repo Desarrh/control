@@ -360,6 +360,18 @@ mod son {
     }
 }
 
+/// Micros coupés par Control (identifiants), notés dans `micro-coupe.json` : après un plantage ou un
+/// arrêt de Windows, l'urgence sait lesquels rouvrir.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Trace {
+    coupes: Vec<String>,
+    /// débranchés au moment de les rouvrir : ce sera à leur retour
+    a_rouvrir: Vec<String>,
+    /// coupés le temps d'une absence ou d'une scène, pas par un choix : rouverts au lancement
+    temporaire: bool,
+}
+
 pub struct Module {
     micros: Box<dyn Micros>,
     liste: Vec<Micro>,
@@ -371,10 +383,11 @@ pub struct Module {
     test: bool,
     sale: bool,
     lu: Instant,
-    /// micros déjà coupés avant que le Centre coupe tout
-    deja: Vec<String>,
-    /// la coupure en cours vient du Centre
-    par_centre: bool,
+    /// ce que Control a coupé, aussi sur le disque
+    trace: Trace,
+    fichier: Option<std::path::PathBuf>,
+    /// coupure demandée ici : un micro branché entre-temps est coupé aussi
+    voulu: bool,
     /// sons demandés (vrai : coupé) ; en test ils ne sont que notés
     sons: Vec<bool>,
 }
@@ -392,22 +405,85 @@ impl Module {
                 }
             }
         };
-        let mut m = Module { micros, liste: vec![], r: stockage::charger("micro"), coupe: false, parole: false, test: test || crate::stockage::essai(), sale: false, lu: Instant::now(), deja: vec![], par_centre: false, sons: vec![] };
+        // (tests : dossier partagé par tous, chacun ne lit que son propre fichier)
+        let fichier = (!cfg!(test)).then(|| stockage::chemin("micro-coupe"));
+        Self::avec(micros, fichier, test || stockage::essai())
+    }
+
+    fn avec(micros: Box<dyn Micros>, fichier: Option<std::path::PathBuf>, test: bool) -> Self {
+        let trace: Trace = fichier.as_ref().map(|f| socle::settings::load_from(f)).unwrap_or_default();
+        let mut m = Module { micros, liste: vec![], r: stockage::charger("micro"), coupe: false, parole: false, test, sale: false, lu: Instant::now(), trace, fichier, voulu: false, sons: vec![] };
         m.relire();
+        m.voulu = m.coupe && !m.trace.coupes.is_empty();
+        if m.trace.temporaire {
+            m.couper_sans_son(false);
+        }
         m.voyant();
         m
+    }
+
+    fn set_trace(&mut self, t: Trace) {
+        if self.trace == t {
+            return;
+        }
+        if let Some(f) = &self.fichier {
+            if t == Trace::default() {
+                let _ = std::fs::remove_file(f);
+            } else {
+                let _ = socle::settings::save_to(f, &t);
+            }
+        }
+        self.trace = t;
+    }
+
+    /// Micros que l'utilisateur avait coupés lui-même : jamais rouverts à sa place. Sans trace d'une
+    /// coupure d'ici, il demande à tout rouvrir : aucun.
+    fn a_lui(&self) -> Vec<String> {
+        if self.trace.coupes.is_empty() {
+            return vec![];
+        }
+        self.liste.iter().filter(|m| m.coupe && !self.trace.coupes.contains(&m.id)).map(|m| m.id.clone()).collect()
+    }
+
+    /// Micro branché ou débranché : le nouveau suit l'état voulu.
+    pub fn peripheriques(&mut self) {
+        self.relire();
+        self.voyant();
     }
 
     /// Relit les micros ; l'état voulu suit la réalité (« tous coupés »), sauf pendant la parole.
     fn relire(&mut self) {
         self.lu = Instant::now();
+        let connus: Vec<String> = self.liste.iter().map(|m| m.id.clone()).collect();
         match self.micros.liste() {
             Ok(l) => self.liste = l,
             Err(e) => avis::erreur(tr!("Micro : {e}", e = e)),
         }
+        let mut t = self.trace.clone();
+        let nouveaux: Vec<String> = self.liste.iter().filter(|m| !m.coupe && !connus.contains(&m.id)).map(|m| m.id.clone()).collect();
+        if self.voulu && !connus.is_empty() && !nouveaux.is_empty() {
+            // branché pendant « tous coupés » (sauf tant que la touche « parler » est tenue)
+            if self.parole || self.micros.couper(true, &self.sauf(&nouveaux)).is_ok() {
+                t.coupes.extend(nouveaux);
+                self.liste = self.micros.liste().unwrap_or_default();
+            }
+        }
+        let revenus: Vec<String> = self.liste.iter().map(|m| m.id.clone()).filter(|id| t.a_rouvrir.contains(id)).collect();
+        if !self.voulu && !revenus.is_empty() && self.micros.couper(false, &self.sauf(&revenus)).is_ok() {
+            t.a_rouvrir.retain(|id| !revenus.contains(id));
+            self.liste = self.micros.liste().unwrap_or_default();
+        }
+        self.set_trace(t);
         if !self.parole && !self.liste.is_empty() {
             self.coupe = self.liste.iter().all(|m| m.coupe);
+            // rouvert dans Windows par l'utilisateur
+            self.voulu &= self.coupe;
         }
+    }
+
+    /// Tous les micros sauf ceux-ci, tels que `couper` les attend.
+    fn sauf(&self, seuls: &[String]) -> Vec<String> {
+        self.liste.iter().map(|m| m.id.clone()).filter(|id| !seuls.contains(id)).collect()
     }
 
     fn voyant(&self) {
@@ -443,13 +519,29 @@ impl Module {
     /// Absence, fermeture : personne n'attend de son.
     pub fn couper_sans_son(&mut self, c: bool) -> String {
         self.parole = false;
-        // micros déjà coupés par l'utilisateur avant nous : on n'y touchera pas en rétablissant
-        if c && !self.coupe {
-            self.deja = self.liste.iter().filter(|m| m.coupe).map(|m| m.id.clone()).collect();
+        let mut t = self.trace.clone();
+        t.temporaire = false;
+        let sauf = if c { vec![] } else { self.a_lui() };
+        if c {
+            // (déjà coupés par l'utilisateur avant nous : on n'y touchera pas en rétablissant)
+            for m in self.liste.iter().filter(|m| !m.coupe && !self.trace.coupes.contains(&m.id)) {
+                t.coupes.push(m.id.clone());
+            }
+            t.coupes.extend(std::mem::take(&mut t.a_rouvrir));
+        } else {
+            let la: Vec<&String> = self.liste.iter().map(|m| &m.id).collect();
+            t.a_rouvrir.extend(std::mem::take(&mut t.coupes).into_iter().filter(|id| !la.contains(&id)));
         }
-        let err = self.micros.couper(c, if c { &[] } else { &self.deja }).err();
+        // la trace d'abord : un plantage entre les deux ne laisse pas un micro coupé sans explication
+        if c {
+            self.set_trace(t.clone());
+        }
+        let err = self.micros.couper(c, &sauf).err();
+        if !c {
+            self.set_trace(t);
+        }
         self.coupe = c;
-        self.par_centre = c;
+        self.voulu = c;
         self.relire();
         self.voyant();
         match err {
@@ -462,13 +554,20 @@ impl Module {
         self.couper(!self.coupe)
     }
 
+    /// La coupure en cours ne vaut que pour une absence ou une scène.
+    pub fn temporaire(&mut self) {
+        if self.voulu && !self.trace.coupes.is_empty() {
+            self.set_trace(Trace { temporaire: true, ..self.trace.clone() });
+        }
+    }
+
     /// Maintenir pour parler : rétablit les micros tant que la touche est tenue, puis les recoupe.
     pub fn parler(&mut self, appuye: bool) {
         if !self.coupe || appuye == self.parole {
             return;
         }
         self.parole = appuye;
-        if let Err(e) = self.micros.couper(!appuye, &self.deja) {
+        if let Err(e) = self.micros.couper(!appuye, &self.a_lui()) {
             avis::erreur(tr!("Micro : {e}", e = e));
         }
         self.voyant();
@@ -487,7 +586,7 @@ impl Module {
 
     /// Rétablit seulement si c'est le Centre qui a coupé (jamais un micro coupé par l'utilisateur).
     pub fn urgence(&mut self) {
-        if self.par_centre {
+        if !self.trace.coupes.is_empty() {
             self.couper_sans_son(false);
         }
     }
@@ -638,6 +737,106 @@ mod tests {
         m.urgence();
         assert!(!m.est_coupe());
         assert_eq!(actifs(&mut m), 2);
+    }
+
+    /// Le même Windows vu par deux lancements de Control : (identifiant, coupé, branché).
+    #[derive(Clone)]
+    struct Prises(std::rc::Rc<std::cell::RefCell<Vec<(&'static str, bool, bool)>>>);
+    impl Prises {
+        fn new(v: &[&'static str]) -> Self {
+            Prises(std::rc::Rc::new(std::cell::RefCell::new(v.iter().map(|n| (*n, false, true)).collect())))
+        }
+        fn brancher(&self, i: usize, oui: bool) {
+            self.0.borrow_mut()[i].2 = oui;
+        }
+        fn coupes(&self) -> Vec<bool> {
+            self.0.borrow().iter().map(|x| x.1).collect()
+        }
+        fn lancer(&self, nom: &str) -> Module {
+            let f = crate::essai::dossier("micro").join(format!("micro-coupe-{nom}.json"));
+            Module::avec(Box::new(self.clone()), Some(f), true)
+        }
+    }
+    impl Micros for Prises {
+        fn liste(&mut self) -> Result<Vec<Micro>, String> {
+            Ok(self.0.borrow().iter().filter(|x| x.2).map(|x| Micro { id: x.0.into(), nom: x.0.into(), coupe: x.1 }).collect())
+        }
+        fn couper(&mut self, c: bool, sauf: &[String]) -> Result<(), String> {
+            self.0.borrow_mut().iter_mut().filter(|x| x.2 && !sauf.iter().any(|s| s == x.0)).for_each(|x| x.1 = c);
+            Ok(())
+        }
+    }
+
+    /// Coupé, puis plantage ; relancé, il reste coupé (choix de l'utilisateur) mais l'urgence
+    /// l'ouvre, sans toucher au micro que l'utilisateur avait coupé lui-même.
+    #[test]
+    fn urgence_apres_un_plantage() {
+        let p = Prises::new(&["casque", "webcam"]);
+        p.0.borrow_mut()[1].1 = true;
+        p.lancer("plantage").couper(true);
+        let mut m = p.lancer("plantage");
+        assert!(m.est_coupe());
+        m.urgence();
+        assert_eq!(p.coupes(), [false, true]);
+        let mut m = p.lancer("plantage");
+        m.urgence();
+        assert_eq!(p.coupes(), [false, true]);
+        // coupés dans Windows, pas ici : l'urgence n'y touche pas
+        p.0.borrow_mut()[0].1 = true;
+        let mut m = p.lancer("plantage");
+        assert!(m.est_coupe());
+        m.urgence();
+        assert_eq!(p.coupes(), [true, true]);
+        // mais le bouton, si
+        m.basculer();
+        assert_eq!(p.coupes(), [false, false]);
+    }
+
+    /// Coupé par une absence, puis arrêt de Windows : rouvert au lancement suivant.
+    #[test]
+    fn coupure_d_absence_oubliee_au_lancement() {
+        let p = Prises::new(&["casque"]);
+        let mut m = p.lancer("absence");
+        m.couper_sans_son(true);
+        m.temporaire();
+        drop(m);
+        let m = p.lancer("absence");
+        assert_eq!((m.est_coupe(), p.coupes()), (false, vec![false]));
+    }
+
+    /// Branché pendant « tous coupés », il est coupé aussi, et rouvert avec les autres.
+    #[test]
+    fn micro_branche_pendant_la_coupure() {
+        let p = Prises::new(&["webcam", "casque"]);
+        p.brancher(1, false);
+        let mut m = p.lancer("branche");
+        m.couper(true);
+        p.brancher(1, true);
+        m.peripheriques();
+        assert_eq!((p.coupes(), m.est_coupe()), (vec![true, true], true));
+        // débranché au moment de rouvrir : ce sera à son retour
+        p.brancher(1, false);
+        m.peripheriques();
+        m.couper(false);
+        assert_eq!(p.coupes(), [false, true]);
+        p.brancher(1, true);
+        m.peripheriques();
+        assert_eq!(p.coupes(), [false, false]);
+        // un micro rouvert dans Windows par l'utilisateur n'est pas recoupé
+        m.couper(true);
+        p.0.borrow_mut()[0].1 = false;
+        m.peripheriques();
+        assert_eq!((p.coupes(), m.est_coupe()), (vec![false, true], false));
+        // parole en cours : le nouveau suivra au relâchement
+        let p = Prises::new(&["webcam", "casque"]);
+        p.brancher(1, false);
+        let mut m = p.lancer("parole");
+        m.couper(true);
+        m.parler(true);
+        p.brancher(1, true);
+        m.peripheriques();
+        m.parler(false);
+        assert_eq!(p.coupes(), [true, true]);
     }
 
     #[test]

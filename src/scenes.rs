@@ -109,13 +109,11 @@ pub struct Avant {
     pub micro: Option<bool>,
     pub notifications: Option<u32>,
     pub energie: bool,
-    pub hud: bool,
     pub vigie: bool,
     pub minuterie: bool,
     pub led: bool,
     pub anti_veille: bool,
     pub medias: Vec<String>,
-    pub hud_masque: bool,
     pub priorites: Vec<(u32, u32)>,
     /// HDR de chaque écran
     pub hdr: Vec<(String, bool)>,
@@ -127,7 +125,7 @@ pub struct Avant {
 /// Ce que l'éditeur propose.
 pub struct Choix {
     pub niveaux: Vec<String>,
-    pub sorties: Vec<String>,
+    pub sorties: Vec<crate::son::audio::Sortie>,
     pub plans: Vec<String>,
     pub entrees: Vec<(Entree, String)>,
     /// (clé, nom affiché)
@@ -200,7 +198,13 @@ impl Module {
                     if c.entrees.len() > 1 || s.entree.is_some() {
                         sale |= choix_option(ui, pal, tr!("Entrée vidéo"), egui::IdSalt::new(("sc-entree", i)), &mut s.entree, &c.entrees);
                     }
-                    sale |= choix_texte(ui, pal, tr!("Sortie audio"), egui::IdSalt::new(("sc-sortie", i)), &mut s.sortie, &c.sorties);
+                    ui.label(egui::RichText::new(tr!("Sortie audio")).color(pal.muted));
+                    let montre = crate::son::model::nom_montre(&c.sorties, &s.sortie).to_string();
+                    egui::ComboBox::from_id_salt(("sc-sortie", i)).width(220.0).selected_text(if montre.is_empty() { tr!("Ne rien changer") } else { &montre }).show_ui(ui, |ui| {
+                        sale |= ui.selectable_value(&mut s.sortie, String::new(), tr!("Ne rien changer")).changed();
+                        sale |= crate::son::panneau::choix_sorties(ui, &c.sorties, &mut s.sortie);
+                    });
+                    ui.end_row();
                     sale |= sorties_apps(ui, pal, i, &mut s.sorties_apps, c);
                     sale |= choix_texte(ui, pal, tr!("Alimentation"), egui::IdSalt::new(("sc-plan", i)), &mut s.energie, &c.plans);
                     ui.label(egui::RichText::new(tr!("Mise en veille")).color(pal.muted));
@@ -269,10 +273,9 @@ fn sorties_apps(ui: &mut egui::Ui, pal: &Colors, i: usize, v: &mut Vec<(String, 
                         change |= ui.selectable_value(app, a.clone(), n).changed();
                     }
                 });
-                egui::ComboBox::from_id_salt(("sc-app-sortie", i, k)).width(150.0).selected_text(sortie.as_str()).show_ui(ui, |ui| {
-                    for s in &c.sorties {
-                        change |= ui.selectable_value(sortie, s.clone(), s).changed();
-                    }
+                let montre = crate::son::model::nom_montre(&c.sorties, sortie).to_string();
+                egui::ComboBox::from_id_salt(("sc-app-sortie", i, k)).width(150.0).selected_text(montre).show_ui(ui, |ui| {
+                    change |= crate::son::panneau::choix_sorties(ui, &c.sorties, sortie);
                 });
                 if ui.button("×").on_hover_text(tr!("Retirer")).clicked() {
                     retirer = Some(k);
@@ -287,7 +290,7 @@ fn sorties_apps(ui: &mut egui::Ui, pal: &Colors, i: usize, v: &mut Vec<(String, 
         let libre = c.apps.iter().find(|(a, _)| !v.iter().any(|(b, _)| a == b));
         if let (Some((a, _)), Some(s)) = (libre, c.sorties.first())
             && ui.button(tr!("+ Appli")).clicked() {
-                v.push((a.clone(), s.clone()));
+                v.push((a.clone(), s.nom.clone()));
                 change = true;
             }
     });

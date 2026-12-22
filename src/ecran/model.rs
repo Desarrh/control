@@ -101,6 +101,12 @@ impl Rendu {
         self.retro.is_none() && self.gain.iter().all(|g| (g - 1.0).abs() < 1e-4)
     }
 
+    /// La même luminosité, avec les couleurs d'un autre rendu.
+    pub fn teinte(&self, de: &Rendu) -> Rendu {
+        let l = de.gain[0].max(LUM_MIN);
+        Rendu { retro: self.retro, gain: de.gain.map(|g| g / l * self.gain[0]) }
+    }
+
     /// Position du curseur unique (voir `Etat::position`). `orig` : rétroéclairage de l'utilisateur.
     pub fn position(&self, orig: u8) -> u8 {
         // (le gain du rouge est la luminosité : aucune teinte ne le baisse)

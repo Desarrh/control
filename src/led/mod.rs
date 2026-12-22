@@ -416,7 +416,7 @@ impl Module {
 
     // --- onglet -----------------------------------------------------------------------------
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, niveaux: &[String]) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, niveaux: &[String], touche: &str) {
         let etat = self.etat();
         let mut sale = false;
         let mut normal = None;
@@ -444,7 +444,8 @@ impl Module {
                 normal = Some(Some(Effet::Couleur(self.r.couleur)));
             }
             let allume = self.allumees();
-            if ui.add(egui::Button::selectable(!allume, if allume { tr!("Tout éteindre") } else { tr!("Rallumer") })).on_hover_text(tr!("Ctrl+Alt+L")).clicked() {
+            let b = ui.add(egui::Button::selectable(!allume, if allume { tr!("Tout éteindre") } else { tr!("Rallumer") }));
+            if (if touche.is_empty() { b } else { b.on_hover_text(touche) }).clicked() {
                 self.force = Some(!allume);
             }
             if ui.add(egui::Button::selectable(self.r.normal.is_none(), tr!("Laisser OpenRGB"))).on_hover_text(tr!("Rend l'état d'avant")).clicked() {

@@ -20,3 +20,4 @@ IPS = FPS
 PING = PING
 — (droits ETW) = — (needs ETW rights)
 — (ETW {c}) = — (ETW {c})
+Go = GB

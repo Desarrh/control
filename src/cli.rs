@@ -152,11 +152,11 @@ pub fn executer(app: &mut App, args: &[String]) -> (i32, String) {
         }
         (Some("hud"), "--basculer") => ok(app.hud.basculer()),
         (Some("hud"), "--afficher") => {
-            app.hud.forcer(Some(true));
+            app.hud.commande(true);
             ok(String::new())
         }
         (Some("hud"), "--masquer" | "--quitter") => {
-            app.hud.forcer(Some(false));
+            app.hud.commande(false);
             ok(String::new())
         }
         (None, "--urgence") => ok(app.urgence()),
@@ -176,11 +176,11 @@ pub fn executer(app: &mut App, args: &[String]) -> (i32, String) {
         }),
         (None, "--hud") => match args.get(1).map(String::as_str) {
             Some("afficher" | "show") => {
-                app.hud.forcer(Some(true));
+                app.hud.commande(true);
                 ok(String::new())
             }
             Some("masquer" | "hide") => {
-                app.hud.forcer(Some(false));
+                app.hud.commande(false);
                 ok(String::new())
             }
             _ => ok(app.hud.basculer()),

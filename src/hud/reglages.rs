@@ -10,6 +10,28 @@ pub enum Coin {
     BasDroite,
 }
 
+/// Quand montrer le HUD.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+pub enum Mode {
+    /// en jeu
+    #[default]
+    Auto,
+    Affiche,
+    Masque,
+}
+
+impl Mode {
+    pub const TOUS: [Mode; 3] = [Mode::Auto, Mode::Affiche, Mode::Masque];
+    /// affichage imposé (None : automatique)
+    pub fn impose(self) -> Option<bool> {
+        match self {
+            Mode::Auto => None,
+            Mode::Affiche => Some(true),
+            Mode::Masque => Some(false),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Elements {
@@ -31,6 +53,7 @@ impl Default for Elements {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Reglages {
+    pub mode: Mode,
     pub coin: Coin,
     /// Hauteur de police en pixels.
     pub taille: i32,
@@ -57,6 +80,7 @@ impl Default for Reglages {
             "startmenuexperiencehost.exe", "lockapp.exe", "shellexperiencehost.exe",
         ];
         Reglages {
+            mode: Mode::Auto,
             coin: Coin::HautGauche,
             taille: 16,
             opacite: 0.85,

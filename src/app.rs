@@ -172,7 +172,7 @@ pub struct App {
     pub defiler: Option<f32>,
     pub visible: bool,
     tip: String,
-    a_retablir: serde_json::Value,
+    a_retablir: Option<serde_json::Value>,
     pub presence: presence::Module,
     /// prochaine vérification de la présence (au plus toutes les 15 s)
     presence_suivante: std::time::Instant,
@@ -182,6 +182,10 @@ pub struct App {
     calcul_fini: Option<String>,
     /// rappel du soir dans le HUD jusqu'à cet instant
     rappel_hud: Option<std::time::Instant>,
+    /// scène Dodo en cours : minute du début (horloge), et si la nuit a commencé depuis
+    dodo: Option<(i64, bool)>,
+    /// le son de Windows n'a pas répondu : redemandé à l'ouverture du panneau
+    sans_audio: bool,
     /// LED renvoyées une fois, deux minutes après le démarrage (un logiciel lancé à
     /// l'ouverture de session, GIGABYTE Control Center par exemple, a pu les changer)
     renvoi_led: Option<std::time::Instant>,
@@ -225,6 +229,7 @@ impl App {
         let ecran_hw: Box<dyn ecran::ecran::Ecran> = if test { Box::new(ecran::ecran::Faux::demo()) } else { Box::new(ecran::ecran::Win::new()) };
         let mut re: ecran::model::Reglages = socle::settings::load_from(&ecran::model::chemin());
         re.migrer();
+        let mut sans_audio = false;
         let audio: Box<dyn son::audio::Audio> = if test {
             Box::new(son::audio::Faux::demo())
         } else {
@@ -232,7 +237,8 @@ impl App {
                 Ok(w) => Box::new(w),
                 Err(e) => {
                     avis::erreur(tr!("Audio indisponible : {e}", e = e));
-                    Box::new(son::audio::Faux::demo())
+                    sans_audio = true;
+                    Box::new(son::audio::Faux::vide())
                 }
             }
         };
@@ -265,12 +271,14 @@ impl App {
             echec_dit: false,
             visible: false,
             tip: String::new(),
-            a_retablir: serde_json::Value::Null,
+            a_retablir: None,
             presence: presence::Module::new(test),
             presence_suivante: std::time::Instant::now(),
             micro_absent: false,
             calcul_fini: None,
             rappel_hud: None,
+            dodo: None,
+            sans_audio,
             renvoi_led: (!test).then(|| std::time::Instant::now() + Duration::from_secs(120)),
         };
         a.jeux.importer(&a.ecran.r.profils.clone(), &a.son.moteur.reglages.profils.clone(), &a.hud.r.jeux.clone(), &a.hud.r.exclus.clone());
@@ -362,21 +370,17 @@ impl App {
     /// Active la scène `i`, ou la désactive si c'est déjà elle. Texte du toast.
     pub fn basculer_scene(&mut self, i: usize) -> String {
         let fin = self.scenes.active.take();
-        if let Some(j) = fin {
-            self.fin_scene(j);
-            if j == i {
-                return tr!("Scène {s} terminée", s = self.scenes.nom(i));
-            }
-        }
-        let Some(s) = self.scenes.r.scenes.get(i).cloned() else { return String::new() };
+        let suite = self.scenes.r.scenes.get(i).filter(|_| fin != Some(i)).cloned();
+        // ce que les deux scènes demandent ne repasse pas par l'état normal : l'état d'avant la
+        // première est gardé pour la fin de la dernière
+        let mut avant = if fin.is_some() { self.fin_scene(suite.as_ref()) } else { Default::default() };
+        let Some(s) = suite else { return if fin.is_some() { tr!("Scène {s} terminée", s = self.scenes.nom(i)) } else { String::new() } };
         let test = crate::stockage::essai();
-        let mut avant = scenes::Avant::default();
         if s.ecran != ecran::model::Action::Garder {
-            self.ecran.scene = Some(s.ecran.clone());
-            self.ecran.appliquer();
+            self.ecran.set_scene(Some(s.ecran.clone()));
         }
         if !s.sortie.is_empty() {
-            avant.sortie = self.son.sortie_actuelle();
+            avant.sortie = avant.sortie.or_else(|| self.son.sortie_actuelle());
             if self.son.sortie_nommee(&s.sortie).is_none() {
                 avis::erreur(tr!("Sortie introuvable : {s}", s = s.sortie));
             }
@@ -386,7 +390,9 @@ impl App {
             avant.sorties_apps = true;
         }
         if let Some(h) = s.hdr {
-            avant.hdr = self.ecran.hdr_etats();
+            if avant.hdr.is_empty() {
+                avant.hdr = self.ecran.hdr_etats();
+            }
             self.ecran.mettre_hdr(Some(h));
         }
         if let Some(e) = &s.entree {
@@ -394,44 +400,43 @@ impl App {
             avant.entree = Some(e.ecran.clone());
         }
         if s.micro {
-            avant.micro = Some(self.micro.est_coupe());
-            self.micro.couper(true);
+            let coupe = self.micro.est_coupe();
+            avant.micro.get_or_insert(coupe);
+            if !coupe {
+                self.micro.couper(true);
+                self.micro.temporaire();
+            }
         }
         if s.notifications && !test {
-            avant.notifications = scenes::notifications::lire();
+            avant.notifications = avant.notifications.or_else(scenes::notifications::lire);
             scenes::notifications::ecrire(2);
         }
-        if s.hud {
-            avant.hud = true;
-            self.hud.forcer(Some(true));
-        }
+        self.hud.scene(if s.hud_masque { Some(false) } else { s.hud.then_some(true) });
         // « max » : le plan le plus performant (Performances optimales gardé s'il est actif)
         let plan = if s.energie == "max" { self.energie.plus_performant() } else { Some(s.energie.clone()).filter(|p| !p.is_empty()) };
         if let Some(p) = plan {
-            match self.energie.activer(&p) {
-                Ok(_) => avant.energie = true,
+            match self.energie.activer_pour(&p) {
+                Ok(()) => avant.energie = true,
                 Err(e) => avis::erreur(e),
             }
         }
-        if s.fin_video && self.presence.lecture() {
-            self.energie.minuterie_video();
+        let video = s.fin_video && self.presence.lecture();
+        self.energie.debut_scene(video || s.minuterie > 0, s.anti_veille);
+        if video {
+            self.energie.minuterie_video_scene();
             avant.minuterie = true;
         } else if s.minuterie > 0 {
-            self.energie.minuterie(s.minuterie);
+            self.energie.minuterie_scene(s.minuterie);
             avant.minuterie = true;
         }
         if s.anti_veille {
-            self.energie.anti_veille(None);
+            self.energie.anti_veille_scene(None);
             avant.anti_veille = true;
         }
         if s.medias {
-            avant.medias = self.presence.pause_medias();
+            avant.medias.extend(self.presence.pause_medias());
         }
-        if s.hud_masque {
-            self.hud.forcer(Some(false));
-            avant.hud_masque = true;
-        }
-        if s.priorites {
+        if s.priorites && avant.priorites.is_empty() {
             avant.priorites = self.presence.priorites();
         }
         if s.fermer {
@@ -441,7 +446,7 @@ impl App {
         if s.ecran_eteint && !test {
             tray::eteindre_ecran();
         }
-        if s.vigie {
+        if s.vigie && !avant.vigie {
             scenes::vigie(true);
             avant.vigie = true;
         }
@@ -451,55 +456,97 @@ impl App {
         }
         self.scenes.avant = avant;
         self.scenes.active = Some(i);
+        self.dodo = (s.id == "dodo").then(|| (ecran::panneau::horloge().epoch_min, self.presence.nuit()));
         self.maj_tray();
         tr!("Scène {s}", s = self.scenes.nom(i))
     }
 
-    fn fin_scene(&mut self, _i: usize) {
-        let a = std::mem::take(&mut self.scenes.avant);
-        if self.ecran.scene.take().is_some() {
-            self.ecran.appliquer();
+    /// Rend l'état d'avant la scène, sauf ce que `suite` (la scène qui la remplace) demande aussi :
+    /// renvoyé, pour être rendu à la fin de celle-là.
+    fn fin_scene(&mut self, suite: Option<&scenes::Scene>) -> scenes::Avant {
+        let mut a = std::mem::take(&mut self.scenes.avant);
+        let mut reste = scenes::Avant::default();
+        self.dodo = None;
+        let garde = |f: fn(&scenes::Scene) -> bool| suite.is_some_and(f);
+        if !garde(|s| s.ecran != ecran::model::Action::Garder) {
+            self.ecran.set_scene(None);
         }
-        if let Some(s) = a.sortie {
+        if garde(|s| !s.sortie.is_empty()) {
+            reste.sortie = a.sortie.take();
+        } else if let Some(s) = a.sortie {
             self.son.sortie_nommee(&s);
         }
-        if a.sorties_apps {
+        if a.sorties_apps && !garde(|s| !s.sorties_apps.is_empty()) {
             self.son.sorties_scene(vec![]);
         }
-        self.ecran.rendre_hdr(&a.hdr);
-        if let Some(e) = &a.entree {
-            self.ecran.rendre_entree(e);
+        if garde(|s| s.hdr.is_some()) {
+            reste.hdr = a.hdr;
+        } else {
+            self.ecran.rendre_hdr(&a.hdr);
         }
-        if let Some(m) = a.micro {
-            self.micro.couper(m);
+        if let Some(e) = a.entree.filter(|e| suite.and_then(|s| s.entree.as_ref()).is_none_or(|s| s.ecran != *e)) {
+            self.ecran.rendre_entree(&e);
         }
-        if let Some(n) = a.notifications {
+        match a.micro {
+            Some(_) if garde(|s| s.micro) => reste.micro = a.micro,
+            // (remis en route par l'utilisateur entre-temps, ou coupé avant la scène : rien à faire)
+            Some(false) if self.micro.est_coupe() => drop(self.micro.couper(false)),
+            _ => {}
+        }
+        if garde(|s| s.notifications) {
+            reste.notifications = a.notifications;
+        } else if let Some(n) = a.notifications {
             scenes::notifications::ecrire(n);
         }
-        if a.hud {
-            self.hud.forcer(None);
+        if !garde(|s| s.hud || s.hud_masque) {
+            self.hud.scene(None);
         }
-        if a.energie {
-            self.energie.retablir();
+        if a.energie && !garde(|s| !s.energie.is_empty()) {
+            self.energie.rendre();
+            // un jeu dont la fiche choisit l'alimentation tourne encore
+            if let Some(p) = self.jeux.autre(false).map(|f| f.energie.clone()) {
+                let _ = self.energie.activer_pour(&p);
+            }
         }
-        if a.minuterie {
-            self.energie.annuler_minuterie();
+        self.energie.fin_scene(a.minuterie && !garde(|s| s.minuterie > 0 || s.fin_video), a.anti_veille && !garde(|s| s.anti_veille));
+        if garde(|s| s.medias) {
+            reste.medias = a.medias;
+        } else {
+            self.presence.reprendre_medias(&a.medias);
         }
-        if a.anti_veille {
-            self.energie.arreter_anti_veille();
+        if garde(|s| s.priorites) {
+            reste.priorites = a.priorites;
+        } else {
+            self.presence.retablir_priorites(&a.priorites);
         }
-        self.presence.reprendre_medias(&a.medias);
-        if a.hud_masque {
-            self.hud.forcer(None);
-        }
-        self.presence.retablir_priorites(&a.priorites);
-        if a.vigie {
+        if garde(|s| s.vigie) {
+            reste.vigie = a.vigie;
+        } else if a.vigie {
             scenes::vigie(false);
         }
-        if a.led {
+        if a.led && !garde(|s| !s.led.is_empty()) {
             self.led.effet_scene(None);
         }
         self.maj_tray();
+        reste
+    }
+
+    /// La scène Dodo s'arrête d'elle-même une fois la nuit passée et l'utilisateur revenu (sinon
+    /// l'écran resterait en Grotte et les LED éteintes toute la journée).
+    fn tick_dodo(&mut self, minute: i64) {
+        let nuit = self.presence.nuit();
+        let Some((debut, vue)) = self.dodo.as_mut() else { return };
+        *vue |= nuit;
+        if !nuit && (*vue || minute - *debut >= 240) && !self.presence.absent() {
+            self.reveiller_dodo();
+        }
+    }
+
+    fn reveiller_dodo(&mut self) {
+        if let (Some(_), Some(i)) = (self.dodo, self.scenes.active) {
+            crate::journal::cause(tr!("réveil"));
+            self.basculer_scene(i);
+        }
     }
 
     pub fn menu(&mut self, id: u32) -> Option<String> {
@@ -579,47 +626,67 @@ impl App {
         }
     }
 
-    /// Ce que le Centre a changé et qu'il faudrait remettre s'il plantait (plan, notifications,
-    /// résolution) : `a-retablir.json`, relu au lancement suivant.
+    /// Ce que Control a changé et qu'il faudrait remettre s'il ne se fermait pas proprement (le micro
+    /// et le rétroéclairage ont leur propre fichier). None : rien.
+    fn a_retablir(&self) -> Option<serde_json::Value> {
+        let (s, plan, affichage) = (&self.scenes.avant, &self.energie.avant, self.affichage.change());
+        let rien = s.hdr.is_empty() && s.sortie.is_none() && s.entree.is_none() && s.notifications.is_none() && plan.is_none() && !affichage;
+        (!rien).then(|| serde_json::json!({
+            "plan": plan,
+            "notifications": s.notifications,
+            "affichage": affichage,
+            "hdr": s.hdr,
+            "sortie": s.sortie,
+            "entree": s.entree,
+        }))
+    }
+
+    /// `a-retablir.json`, écrit quand ça change, relu au lancement suivant.
     fn noter_a_retablir(&mut self) {
-        let j = serde_json::json!({
-            "plan": self.energie.avant,
-            "notifications": self.scenes.avant.notifications,
-            "affichage": self.affichage.change(),
-            "hdr": self.scenes.avant.hdr,
-        });
-        let vide = self.scenes.avant.hdr.is_empty() && self.energie.avant.is_none() && self.scenes.avant.notifications.is_none() && !self.affichage.change();
+        let j = self.a_retablir();
+        if self.a_retablir == j {
+            return;
+        }
         let f = crate::stockage::dossier().join("a-retablir.json");
-        if vide {
-            if f.exists() {
-                let _ = std::fs::remove_file(f);
+        match &j {
+            None => drop(std::fs::remove_file(f)),
+            Some(j) => {
+                let _ = std::fs::create_dir_all(crate::stockage::dossier());
+                let _ = socle::paths::write_atomic(&f, j.to_string().as_bytes());
             }
-        } else if self.a_retablir != j {
-            let _ = std::fs::create_dir_all(crate::stockage::dossier());
-            let _ = socle::paths::write_atomic(&f, j.to_string().as_bytes());
         }
         self.a_retablir = j;
     }
 
-    /// Lancement après un plantage : remet ce que le Centre avait changé.
+    /// Lancement après un plantage ou un arrêt de Windows : remet ce que Control avait changé.
     fn reprendre(&mut self) {
         let f = crate::stockage::dossier().join("a-retablir.json");
         let Some(j) = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return };
+        self.remettre(&j);
+        let _ = std::fs::remove_file(f);
+        avis::info(tr!("Réglages remis"));
+    }
+
+    fn remettre(&mut self, j: &serde_json::Value) {
         if let Some(p) = j["plan"].as_str() {
             self.energie.avant = Some(p.to_string());
-            self.energie.retablir();
+            self.energie.rendre();
         }
-        if let Some(n) = j["notifications"].as_u64() {
+        if let Some(n) = j["notifications"].as_u64().filter(|_| !crate::stockage::essai()) {
             scenes::notifications::ecrire(n as u32);
         }
         if let Ok(h) = serde_json::from_value::<Vec<(String, bool)>>(j["hdr"].clone()) {
             self.ecran.rendre_hdr(&h);
         }
+        if let Some(s) = j["sortie"].as_str() {
+            self.son.sortie_nommee(s);
+        }
+        if let Some(e) = j["entree"].as_str() {
+            self.ecran.rendre_entree(e);
+        }
         if j["affichage"].as_bool() == Some(true) {
             self.affichage.revenir_defaut();
         }
-        let _ = std::fs::remove_file(f);
-        avis::info(tr!("Réglages remis"));
     }
 
     pub fn premier_plan(&mut self, pid: u32, exe: String, hwnd: isize) -> Option<String> {
@@ -630,7 +697,7 @@ impl App {
                     avis::erreur(e);
                 }
             if !f.energie.is_empty()
-                && let Err(e) = self.energie.activer(&f.energie) {
+                && let Err(e) = self.energie.activer_pour(&f.energie) {
                     avis::erreur(e);
                 }
             tray::attendre_fin(pid);
@@ -648,14 +715,14 @@ impl App {
             if e.affichage {
                 match self.jeux.autre(true).map(|f| f.affichage.clone()) {
                     Some(m) => drop(self.affichage.appliquer(&m)),
-                    None => drop(self.affichage.retablir()),
+                    None => self.affichage.rendre(),
                 }
             }
             if e.energie {
-                let scene = self.scenes.active.and_then(|i| self.scenes.r.scenes.get(i)).map(|s| s.energie.clone()).filter(|p| !p.is_empty());
+                let scene = self.scenes.active.and_then(|i| self.scenes.r.scenes.get(i)).map(|s| s.energie.clone()).filter(|p| !p.is_empty()).and_then(|p| if p == "max" { self.energie.plus_performant() } else { Some(p) });
                 match self.jeux.autre(false).map(|f| f.energie.clone()).or(scene) {
-                    Some(p) => drop(self.energie.activer(&p)),
-                    None => drop(self.energie.retablir()),
+                    Some(p) => drop(self.energie.activer_pour(&p)),
+                    None => self.energie.rendre(),
                 }
             }
         }
@@ -671,6 +738,10 @@ impl App {
 
     pub fn tick(&mut self, ctx: &egui::Context) -> Option<Duration> {
         let p = self.tick_presence();
+        self.tick_dodo(ecran::panneau::horloge().epoch_min);
+        if !self.presence.en_soiree() {
+            self.ecran.oublier_rappels();
+        }
         let mut t = [self.ecran.tick(), self.son.tick(), self.micro.tick(), self.affichage.tick(), self.energie.tick(), p].into_iter().flatten().min();
         if self.sale {
             self.sale = false;
@@ -720,6 +791,11 @@ impl App {
         self.ecran.verifier_bientot();
         if quoi == tray::Systeme::Veille {
             self.led.renvoyer();
+            self.energie.reveil();
+            // endormi avec le PC, réveillé après l'heure du réveil : la scène est finie
+            if !self.presence.nuit() {
+                self.reveiller_dodo();
+            }
         }
     }
 
@@ -741,6 +817,10 @@ impl App {
     }
 
     pub fn on_show(&mut self) {
+        if self.sans_audio && let Ok(w) = son::audio::wasapi::Wasapi::new() {
+            self.sans_audio = false;
+            self.son.brancher(Box::new(w));
+        }
         self.son.on_show();
         self.ecran.on_show();
     }
@@ -756,9 +836,10 @@ impl App {
 
     /// Fin propre : tout à la normale.
     pub fn quitter(&mut self) {
-        if let Some(i) = self.scenes.active.take() {
-            self.fin_scene(i);
+        if self.scenes.active.take().is_some() {
+            self.fin_scene(None);
         }
+        self.son.quitter();
         self.affichage.retablir();
         self.energie.urgence();
         self.micro.urgence();
@@ -783,15 +864,16 @@ impl App {
         if self.rappel_hud.is_some_and(|t| now >= t) {
             self.rappel_hud = None;
             hud::overlay::message(None);
-            self.hud.forcer(None);
+            self.hud.rappel(false);
         }
-        let r = self.presence.reveil()?;
-        if now >= self.presence_suivante {
-            self.presence_suivante = now + r;
+        if now >= self.presence_suivante || self.presence.revenu() {
             let a = self.presence.tick();
             self.appliquer_presence(a);
+            // rien d'activé : seulement le temps de présence du jour, toutes les 5 min
+            self.presence_suivante = now + self.presence.reveil()?.max(presence::SONDAGE);
         }
-        Some(self.presence_suivante.saturating_duration_since(now))
+        // absent : un coup d'œil par seconde, pour que le micro revienne avec l'utilisateur
+        Some(self.presence_suivante.saturating_duration_since(now).min(self.presence.reveil()?))
     }
 
     /// Batterie faible : un petit message, retenu tant que l'utilisateur joue, regarde en plein
@@ -826,6 +908,7 @@ impl App {
                     self.led.absent = self.presence.r.absent_led;
                     if self.presence.r.absent_micro && !self.micro.est_coupe() {
                         self.micro.couper_sans_son(true);
+                        self.micro.temporaire();
                         self.micro_absent = true;
                     }
                 }
@@ -874,12 +957,12 @@ impl App {
                     crate::journal::cause(tr!("rappel du soir"));
                     rappel::montrer(&t, sursis);
                     if self.presence.r.baisse > 0 {
-                        self.ecran.pas(-self.presence.r.baisse);
+                        self.ecran.assombrir(self.presence.r.baisse);
                     }
                 }
                 presence::Action::RappelHud(t) => {
                     hud::overlay::message(Some(t));
-                    self.hud.forcer(Some(true));
+                    self.hud.rappel(true);
                     self.rappel_hud = Some(std::time::Instant::now() + Duration::from_secs(60));
                 }
             }
@@ -901,6 +984,7 @@ impl App {
     pub fn rituel(&mut self) -> String {
         crate::journal::cause(tr!("rituel du soir"));
         self.presence.rituel_fait();
+        self.ecran.oublier_rappels();
         rappel::cacher();
         let Some(i) = self.scenes.trouver("dodo") else { return String::new() };
         if self.scenes.active == Some(i) {
@@ -1163,7 +1247,7 @@ impl App {
         for (i, s) in self.son.sorties.iter().take(MINI_SORTIES).enumerate() {
             let r = Rect::from_min_size(pos2(z.left(), y), vec2(z.width(), 38.0));
             y += 42.0;
-            if ligne_sortie(ui, &p, r, Id::unique(("mini.sortie", i)), s).on_hover_text(&s.nom).clicked() && !s.defaut {
+            if ligne_sortie(ui, &p, r, Id::unique(("mini.sortie", i)), s, self.son.nom(s)).on_hover_text(&s.nom).clicked() && !s.defaut {
                 choisie = Some(s.clone());
             }
         }
@@ -1343,7 +1427,7 @@ impl App {
     fn contenu(&mut self, ui: &mut Ui, pal: &Colors) {
         let niveaux: Vec<String> = self.ecran.r.niveaux.iter().map(|n| n.nom.clone()).collect();
         let plans: Vec<String> = self.energie.plans().into_iter().map(|(_, n)| n).collect();
-        let sorties: Vec<String> = self.son.sorties.iter().map(|s| son::model::nom_court(&s.nom).to_string()).collect();
+        let sorties = self.son.sorties.clone();
         match self.r.onglet {
             Onglet::Accueil => {}
             Onglet::Ecran => self.ecran.ui(ui, pal),
@@ -1382,7 +1466,7 @@ impl App {
                 }
                 self.presence.ui(ui, pal);
             }
-            Onglet::Led => self.led.ui(ui, pal, &niveaux),
+            Onglet::Led => self.led.ui(ui, pal, &niveaux, &self.touche(Act::Led)),
             Onglet::Reglages => {
                 self.reglages(ui, pal);
                 dessin::section(ui, |ui| {
@@ -1580,7 +1664,7 @@ impl App {
             if r.bottom() > so.bottom() - 8.0 {
                 break;
             }
-            let resp = ligne_sortie(ui, p, r, Id::unique(("acc.sortie", i)), &s);
+            let resp = ligne_sortie(ui, p, r, Id::unique(("acc.sortie", i)), &s, self.son.nom(&s));
             let bulle = if k.is_empty() { s.nom.clone() } else { format!("{} · {k}", s.nom) };
             if resp.on_hover_text(bulle).clicked() && !s.defaut {
                 t = Some(self.son.choisir_sortie(&s));
@@ -1674,7 +1758,8 @@ impl App {
             }
         }
         ui.painter().text(pos2(ex.left() + 38.0, ex.center().y), Align2::LEFT_CENTER, if allume { tr!("Tout éteindre") } else { tr!("Rallumer") }, dessin::f(13.0), p.text);
-        if re.on_hover_text(tr!("Ctrl+Alt+L")).clicked() {
+        let k = self.touche(Act::Led);
+        if (if k.is_empty() { re } else { re.on_hover_text(k) }).clicked() {
             t = Some(self.led.basculer());
         }
         dessin::ligne(ui, pos2(led.left() + 24.0, led.bottom() - 26.0), self.led.noms_appareils(), dessin::f(12.5), p.muted, led.width() - 48.0);
@@ -1748,12 +1833,11 @@ impl App {
 }
 
 /// Une sortie audio : icône, nom, coche et couleurs inversées pour celle qui joue.
-fn ligne_sortie(ui: &Ui, p: &Colors, r: Rect, id: Id, s: &son::audio::Sortie) -> egui::Response {
+fn ligne_sortie(ui: &Ui, p: &Colors, r: Rect, id: Id, s: &son::audio::Sortie, nom: &str) -> egui::Response {
     let resp = ui.interact(r, id, Sense::click());
     let h = anim::t(ui.ctx(), resp.id.with("h"), resp.hovered());
     let (fond, c) = if s.defaut { dessin::inverse(ui) } else { (p.text.gamma_multiply(0.09 + 0.07 * h), p.text) };
     ui.painter().rect_filled(r, dessin::coin_u8(ui, 14.0), fond);
-    let nom = son::model::nom_court(&s.nom);
     let bas = nom.to_lowercase();
     let ic = if ["casque", "head", "écouteur", "ecouteur", "buds", "pods"].iter().any(|m| bas.contains(m)) { Icon::Audio } else { Icon::Volume };
     icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(17.0, 17.0)), ic, c);
@@ -2092,6 +2176,94 @@ mod tests {
         // deuxième appui : fin, tout revient
         a.basculer_scene(film);
         assert_eq!((a.scenes.active, a.ecran.scene.clone()), (None, None));
+    }
+
+    /// Ce que deux scènes de suite demandent ne repasse pas par l'état normal, et la fin de la
+    /// deuxième rend l'état d'avant la première.
+    #[test]
+    fn d_une_scene_a_l_autre() {
+        let mut a = app();
+        let (jeu, film) = (a.scenes.trouver("jeu").unwrap(), a.scenes.trouver("film").unwrap());
+        for i in [jeu, film] {
+            let s = &mut a.scenes.r.scenes[i];
+            (s.hdr, s.sortie, s.micro) = (Some(true), "Speakers".into(), true);
+            s.entree = Some(ecran::entree::Entree { ecran: "faux-1".into(), code: 0x11 });
+        }
+        a.scenes.r.scenes[film].energie = "Power saver".into();
+        let etat = |a: &App| (a.ecran.hdr(), a.ecran.ecran.ecrans()[0].entree, a.son.sortie_actuelle(), a.micro.est_coupe());
+        let avant = etat(&a);
+        a.micro.couper(false);
+        a.basculer_scene(jeu);
+        let pendant = etat(&a);
+        assert_ne!(pendant, avant);
+        let reste = a.fin_scene(Some(&a.scenes.r.scenes[film].clone()));
+        assert_eq!(etat(&a), pendant, "rien n'a bougé entre les deux");
+        a.scenes.avant = reste;
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), pendant);
+        assert_eq!(a.energie.plan_actif().as_deref(), Some("Power saver"));
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), avant);
+        assert_ne!(a.energie.plan_actif().as_deref(), Some("Power saver"));
+    }
+
+    /// La scène Dodo s'arrête quand la nuit est passée et que l'utilisateur est là.
+    #[test]
+    fn dodo_finit_avec_la_nuit() {
+        let mut a = app();
+        let f = presence::Faux::default();
+        let t = f.t.clone();
+        let mut r = presence::Reglages { soir: false, ..Default::default() };
+        (r.coucher, r.reveil) = (["23:00".into(), "23:00".into()], ["7:00".into(), "7:00".into()]);
+        a.presence = presence::Module::avec(Box::new(f), r);
+        let dodo = a.scenes.trouver("dodo").unwrap();
+        let heure = |h, m| t.lock().unwrap().local = (1, h, m);
+        // lancée avant le coucher : elle attend la nuit, puis le matin
+        heure(22, 30);
+        a.basculer_scene(dodo);
+        let debut = a.dodo.unwrap().0;
+        a.tick_dodo(debut + 5);
+        heure(23, 30);
+        a.tick_dodo(debut + 60);
+        assert_eq!(a.scenes.active, Some(dodo));
+        heure(7, 5);
+        a.tick_dodo(debut + 515);
+        assert_eq!((a.scenes.active, a.ecran.scene.clone(), a.led.allumees()), (None, None, true));
+        // PC endormi avec la scène, réveillé le matin
+        heure(1, 0);
+        a.basculer_scene(dodo);
+        a.systeme(tray::Systeme::Veille);
+        assert_eq!(a.scenes.active, Some(dodo), "réveillé en pleine nuit : elle reste");
+        heure(9, 0);
+        a.systeme(tray::Systeme::Veille);
+        assert_eq!(a.scenes.active, None);
+        // sieste : elle tient l'après-midi, pas la soirée entière
+        heure(14, 0);
+        a.basculer_scene(dodo);
+        let debut = a.dodo.unwrap().0;
+        a.tick_dodo(debut + 60);
+        assert_eq!(a.scenes.active, Some(dodo));
+        a.tick_dodo(debut + 241);
+        assert_eq!(a.scenes.active, None);
+    }
+
+    /// Arrêt de Windows en pleine scène : au lancement suivant, tout revient, sortie et entrée
+    /// comprises.
+    #[test]
+    fn scene_oubliee_par_un_arret_brutal() {
+        let mut a = app();
+        let film = a.scenes.trouver("film").unwrap();
+        let s = &mut a.scenes.r.scenes[film];
+        (s.hdr, s.sortie, s.energie) = (Some(true), "Speakers".into(), "Power saver".into());
+        s.entree = Some(ecran::entree::Entree { ecran: "faux-1".into(), code: 0x11 });
+        let etat = |a: &App| (a.ecran.hdr(), a.ecran.ecran.ecrans()[0].entree, a.son.sortie_actuelle(), a.energie.plan_actif());
+        let avant = etat(&a);
+        assert_eq!(a.a_retablir(), None);
+        a.basculer_scene(film);
+        let j = a.a_retablir().unwrap();
+        assert_ne!(etat(&a), avant);
+        a.remettre(&j);
+        assert_eq!(etat(&a), avant);
     }
 
     /// Mini-panneau : la molette règle la ligne survolée, un clic change la sortie.

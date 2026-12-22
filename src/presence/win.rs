@@ -62,6 +62,43 @@ fn joue(s: &windows::Media::Control::GlobalSystemMediaTransportControlsSession) 
     s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|e| e == Etat::Playing)
 }
 
+/// Un programme se sert d'un micro en ce moment (appel, enregistrement). Lecture seule.
+fn micro_utilise() -> bool {
+    use crate::son::audio::wasapi;
+    use windows::Win32::Media::Audio::{AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionManager2, eCapture};
+    use windows::Win32::System::Com::CLSCTX_ALL;
+    if wasapi::com().is_err() {
+        return false;
+    }
+    // SAFETY : interfaces COM tenues par leurs types, sur ce thread
+    let voir = || -> windows::core::Result<bool> {
+        unsafe {
+            let c = wasapi::enumerator()?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+            for i in 0..c.GetCount()? {
+                let Ok(s) = c.Item(i).and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)).and_then(|m| m.GetSessionEnumerator()) else { continue };
+                if (0..s.GetCount()?).any(|k| s.GetSession(k).and_then(|x| x.GetState()).is_ok_and(|e| e == AudioSessionStateActive)) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+    };
+    voir().unwrap_or(false)
+}
+
+/// Un programme (lecteur, navigateur) demande à Windows de garder l'écran allumé. Ne compte pas
+/// quand c'est notre propre anti-veille.
+fn ecran_tenu() -> bool {
+    use windows_sys::Win32::System::Power::{CallNtPowerInformation, ES_DISPLAY_REQUIRED, SystemExecutionState};
+    if crate::energie::ecran_garde() {
+        return false;
+    }
+    let mut e = 0u32;
+    // SAFETY : lecture d'un entier local de la taille indiquée
+    let r = unsafe { CallNtPowerInformation(SystemExecutionState, std::ptr::null(), 0, &mut e as *mut u32 as *mut _, 4) };
+    r == 0 && e & ES_DISPLAY_REQUIRED != 0
+}
+
 impl Systeme for Win {
     fn maintenant(&self) -> Instant {
         Instant::now()
@@ -89,6 +126,9 @@ impl Systeme for Win {
     fn plein_ecran(&self) -> bool {
         // le bureau couvre aussi tout l'écran : il ne compte pas
         crate::tray::premier_plan_actuel().is_some_and(|(_, exe, h)| crate::tray::cle(&exe) != "explorer" && crate::tray::plein_ecran(h))
+    }
+    fn occupe(&mut self) -> bool {
+        ecran_tenu() || micro_utilise() || self.lecture()
     }
     fn gpu(&mut self, exes: &[String]) -> f32 {
         // SAFETY : requête PDH gardée ouverte, tampons locaux de tailles indiquées

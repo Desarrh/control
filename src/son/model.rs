@@ -37,6 +37,10 @@ pub struct Reglages {
     pub repli: String,
     /// sortie choisie pour quelques apps : clé de l'app → nom de la sortie
     pub sorties_apps: BTreeMap<String, String>,
+    /// apps envoyées ailleurs par une scène, à rendre dès qu'elles rejouent (Windows garde le choix
+    /// par exe, même après la fermeture de l'app, de Control ou du PC)
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub a_rendre: std::collections::BTreeSet<String>,
 }
 
 impl Default for Reglages {
@@ -50,6 +54,7 @@ impl Default for Reglages {
             prioritaire: String::new(),
             repli: String::new(),
             sorties_apps: BTreeMap::new(),
+            a_rendre: Default::default(),
         }
     }
 }
@@ -128,12 +133,32 @@ pub fn choisir_sortie<'a>(sorties: &'a [Sortie], q: &str) -> Option<&'a Sortie> 
         let i = sorties.iter().position(|s| s.defaut).map_or(0, |i| (i + 1) % sorties.len());
         return sorties.get(i);
     }
-    sorties.iter().find(|s| plier(&s.nom) == q).or_else(|| sorties.iter().find(|s| plier(&s.nom).contains(&q)))
+    // le nom entier, puis un morceau, puis le même appareil sur une autre prise (« Casque (2- USB) »)
+    let court = |s: &str| plier(nom_court(s));
+    sorties.iter().find(|s| plier(&s.nom) == q).or_else(|| sorties.iter().find(|s| plier(&s.nom).contains(&q))).or_else(|| sorties.iter().find(|s| q.contains(" (") && court(&s.nom) == court(&q)))
 }
 
 /// Nom court d'une sortie : « Casque (USB Audio) » → « Casque ».
 pub fn nom_court(nom: &str) -> &str {
     nom.split(" (").next().unwrap_or(nom).trim()
+}
+
+/// Nom à montrer : court s'il suffit à désigner la sortie, entier si une autre a le même.
+pub fn nom_montre<'a>(sorties: &[Sortie], nom: &'a str) -> &'a str {
+    let c = nom_court(nom);
+    if sorties.iter().filter(|s| nom_court(&s.nom) == c).count() > 1 { nom } else { c }
+}
+
+/// Volume général choisi par l'utilisateur : le monter rétablit le son, le baisser non (comme pour une
+/// app). Renvoie l'état obtenu.
+pub fn regler_general(audio: &dyn Audio, v: f32) -> Result<(f32, bool), String> {
+    let (avant, muet) = audio.general()?;
+    let v = v.clamp(0.0, 1.0);
+    audio.set_general(v)?;
+    if muet && v > avant {
+        audio.set_general_muet(false)?;
+    }
+    Ok((v, muet && v <= avant))
 }
 
 /// Règles d'un profil en texte : `discord 80, valorant 60`.
@@ -232,13 +257,18 @@ impl Moteur {
         for s in sessions {
             let nouvelle = cles(s).any(|c| !vues.contains(&c));
             if let Some(v) = self.sous_profil(&s.app) {
-                if nouvelle && pct(s.volume) != v {
-                    let _ = audio.set_volume(&s.app, v as f32 / 100.0);
+                // ouverte pendant le jeu : son volume à elle est noté avant que le profil n'y touche
+                if nouvelle && !self.reglages.volumes.contains_key(&s.app) && self.actif.as_ref().is_some_and(|a| !a.avant.iter().any(|(x, v)| *x == s.app && v.is_some())) {
+                    self.reglages.volumes.insert(s.app.clone(), pct(s.volume));
+                    self.sale = true;
                 }
                 if let Some(a) = self.actif.as_mut()
                     && !a.avant.iter().any(|(x, _)| *x == s.app) {
                         a.avant.push((s.app.clone(), None));
                     }
+                if nouvelle && pct(s.volume) != v {
+                    let _ = audio.set_volume(&s.app, v as f32 / 100.0);
+                }
             } else if s.ailleurs && !self.reglages.sorties_apps.contains_key(&s.app) && !self.routees.contains(&s.app) {
                 // l'app a choisi sa sortie elle-même : son volume là-bas n'est pas le nôtre
             } else if nouvelle {
@@ -293,8 +323,10 @@ impl Moteur {
             if !sessions.iter().any(|s| s.app == *app) {
                 continue;
             }
-            let v = v.or_else(|| self.reglages.volumes.get(app).map(|&m| m as f32 / 100.0)).unwrap_or(1.0);
-            let _ = audio.set_volume(app, v);
+            // (volume d'avant inconnu : on n'en invente pas un)
+            if let Some(v) = v.or_else(|| self.reglages.volumes.get(app).map(|&m| m as f32 / 100.0)) {
+                let _ = audio.set_volume(app, v);
+            }
         }
         Some(a.nom)
     }
@@ -371,6 +403,48 @@ mod tests {
         assert_eq!(m.fin(&f, 42).as_deref(), Some("Valorant"));
         assert_eq!((vol(&f, "discord"), vol(&f, "valorant")), (100, 90));
         assert!(m.actif.is_none());
+    }
+
+    /// Appli ouverte pendant le jeu, à 35 % chez l'utilisateur : elle y revient, pas à 100 %.
+    #[test]
+    fn appli_ouverte_pendant_un_jeu() {
+        let f = Faux::demo();
+        let chat = f.0.lock().unwrap().sessions.remove(0);
+        let mut m = Moteur::new(Reglages::default());
+        m.reglages.profils.push(Profil { nom: "Valorant".into(), declencheur: "valorant".into(), regles: parse_regles("discord 20").unwrap() });
+        let mut vues = vec![];
+        m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
+        m.premier_plan(&f, "valorant", 42);
+        f.0.lock().unwrap().sessions.push(Session { volume: 0.35, ..chat });
+        m.synchroniser(&f, &f.sessions().unwrap(), &mut vues);
+        assert_eq!(vol(&f, "discord"), 20);
+        m.fin(&f, 42);
+        assert_eq!(vol(&f, "discord"), 35);
+    }
+
+    /// Deux sorties au même nom court.
+    #[test]
+    fn sorties_au_meme_nom_court() {
+        let s = |id: &str, nom: &str| Sortie { id: id.into(), nom: nom.into(), defaut: false };
+        let v = [s("1", "Haut-parleurs (Alpha)"), s("2", "Haut-parleurs (Beta)"), s("3", "Casque (USB Audio)")];
+        let montres: Vec<&str> = v.iter().map(|x| nom_montre(&v, &x.nom)).collect();
+        assert_eq!(montres, ["Haut-parleurs (Alpha)", "Haut-parleurs (Beta)", "Casque"]);
+        assert_eq!(choisir_sortie(&v, "Haut-parleurs (Beta)").unwrap().id, "2");
+        // le même casque sur une autre prise ; un nom court d'une ancienne version
+        assert_eq!(choisir_sortie(&v, "Casque (2- USB Audio)").unwrap().id, "3");
+        assert_eq!(choisir_sortie(&v, "Casque").unwrap().id, "3");
+        assert!(choisir_sortie(&v, "Télé (HDMI)").is_none());
+    }
+
+    /// Volume général coupé : le baisser ne rend pas le son, le monter si.
+    #[test]
+    fn baisser_ne_retablit_pas_le_son() {
+        let f = Faux::demo();
+        f.set_general_muet(true).unwrap();
+        assert_eq!(regler_general(&f, 0.40), Ok((0.40, true)));
+        assert!(f.general().unwrap().1);
+        assert_eq!(regler_general(&f, 0.44), Ok((0.44, false)));
+        assert!(!f.general().unwrap().1);
     }
 
     #[test]

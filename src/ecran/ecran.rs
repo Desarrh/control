@@ -1,8 +1,8 @@
 //! Ce qui touche vraiment les écrans : rétroéclairage et entrée vidéo (DDC/CI), rampe gamma, loupe
 //! Windows en repli. Chaque écran a son écart et sa plage (`EcranReg`).
 //! Garde-fous : le rétroéclairage d'origine est noté sur le disque avant de changer, et remis au
-//! démarrage suivant ou par `--urgence` ; l'entrée d'avant aussi, et un écran qui ne confirme pas la
-//! nouvelle y revient tout seul.
+//! démarrage suivant ou par `--urgence` (voir `retro.rs`) ; l'entrée d'avant aussi, et un écran qui ne
+//! confirme pas la nouvelle y revient tout seul.
 
 use crate::ecran::entree::{self, Voulu};
 use crate::ecran::model::{EcranReg, Rendu};
@@ -48,6 +48,8 @@ pub trait Ecran {
     }
     /// Écrans branchés ou débranchés : relire leur liste.
     fn recharger(&mut self) {}
+    /// Attend que tout soit arrivé aux écrans (fin de Control), au plus ce temps.
+    fn finir(&mut self, _: std::time::Duration) {}
 }
 
 /// Écrans factices : tests et mode test (règle n° 0, jamais le vrai écran).
@@ -122,30 +124,13 @@ fn garde() -> PathBuf {
     crate::ecran::model::dossier().join("garde.json")
 }
 
-/// Rétroéclairage d'origine noté sur le disque : par identifiant d'écran, ou dans l'ordre des écrans
-/// (versions ≤ 0.16).
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Garde {
-    ParEcran(BTreeMap<String, u32>),
-    Ordre(Vec<u32>),
-}
-
-impl Garde {
-    fn valeur(&self, i: usize, id: &str) -> Option<u32> {
-        match self {
-            Garde::ParEcran(m) => m.get(id).copied(),
-            Garde::Ordre(v) => v.get(i).copied(),
-        }
-    }
-}
-
 pub use win::{Win, cle_gamma, urgence};
 
 mod win {
     use super::*;
     use crate::ecran::hdr::{self, Hdr};
-    use std::sync::{Arc, Mutex, mpsc};
+    use crate::ecran::retro::{Bus, Carnet, Ecrans, Fil, Ordre, Phys, Retro, verrou};
+    use std::sync::mpsc;
     use std::time::Duration;
     use windows_sys::Win32::Devices::Display::*;
     use windows_sys::Win32::Foundation::*;
@@ -155,34 +140,6 @@ mod win {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
-    }
-
-    /// Rétroéclairage d'un écran joignable en DDC/CI, en valeurs de l'écran.
-    #[derive(Clone, Copy)]
-    struct Retro {
-        min: u32,
-        max: u32,
-        orig: u32,
-    }
-
-    impl Retro {
-        fn pct(&self) -> u8 {
-            (((self.orig.clamp(self.min, self.max) - self.min) * 100 + (self.max - self.min) / 2) / (self.max - self.min)) as u8
-        }
-        fn brut(&self, pct: u8) -> u32 {
-            self.min + (self.max - self.min) * pct.min(100) as u32 / 100
-        }
-    }
-
-    #[derive(Clone)]
-    struct Phys {
-        id: String,
-        nom: String,
-        /// poignée du moniteur physique (0 : aucune)
-        h: usize,
-        retro: Option<Retro>,
-        entrees: Vec<u8>,
-        entree: Option<u8>,
     }
 
     /// `\\.\DISPLAY1` terminé par 0, et la poignée du moniteur.
@@ -249,7 +206,8 @@ mod win {
                 let hp = a.get(k).map_or(0, |p| p.hPhysicalMonitor as usize);
                 let (mut min, mut cur, mut max) = (0, 0, 0);
                 let retro = (hp != 0 && unsafe { GetMonitorBrightness(hp as HANDLE, &mut min, &mut cur, &mut max) } != 0 && max > min).then_some(Retro { min, max, orig: cur });
-                out.push(Phys { id, nom, h: hp, retro, entrees: vec![], entree: None });
+                let hdr = ici.get(k).is_some_and(|i| i.actif);
+                out.push(Phys { id, nom, h: hp, retro, hdr, entrees: vec![], entree: None });
             }
         }
         out
@@ -259,10 +217,6 @@ mod win {
         for p in v.iter().filter(|p| p.h != 0) {
             unsafe { DestroyPhysicalMonitor(p.h as HANDLE) };
         }
-    }
-
-    fn ecrire_retro(h: usize, v: u32) {
-        unsafe { SetMonitorBrightness(h as HANDLE, v) };
     }
 
     fn lire_entree(h: usize) -> Option<u8> {
@@ -306,42 +260,20 @@ mod win {
         }
     }
 
-    fn lire_garde() -> Option<Garde> {
-        serde_json::from_slice(&std::fs::read(garde()).ok()?).ok()
-    }
-
-    /// Rétroéclairages notés avant un plantage : remis, et redevenus « d'origine ».
-    fn rendre_garde(v: &mut [Phys]) {
-        let Some(g) = lire_garde() else { return };
-        // l'ancien format ne comptait que les écrans réglables
-        for (i, p) in v.iter_mut().filter(|p| p.retro.is_some()).enumerate() {
-            if let (Some(o), Some(r)) = (g.valeur(i, &p.id), p.retro.as_mut()) {
-                r.orig = o.clamp(r.min, r.max);
-                ecrire_retro(p.h, r.orig);
-            }
-        }
-        let _ = std::fs::remove_file(garde());
-    }
-
     /// Remet tout à la normale sans dépendre de l'app (raccourci d'urgence, `--urgence`, plantage).
     pub fn urgence() {
         rampes_neutres(&noms());
-        let mut v = enumerer();
-        rendre_garde(&mut v);
-        fermer(&v);
-    }
-
-    enum Ordre {
-        /// rétroéclairage de chaque écran, en % de sa plage (None : celui de l'utilisateur)
-        Retro(BTreeMap<String, Option<u8>>),
-        Relire,
-        Entrees,
-        Entree(String, Voulu),
+        // (ouvrir les écrans est lent : seulement si un rétroéclairage attend d'être remis)
+        if !Carnet::lire(garde()).vide() {
+            let mut f = Fil::new(Ddc, Ecrans::default(), garde());
+            f.relire();
+            f.fermer();
+        }
     }
 
     pub struct Win {
         noms: Vec<(Vec<u16>, String)>,
-        phys: Arc<Mutex<Vec<Phys>>>,
+        phys: Ecrans,
         fil: mpsc::Sender<Ordre>,
         reglages: Reglages,
         loupe: bool,
@@ -354,13 +286,12 @@ mod win {
         pub fn new() -> Win {
             let noms = noms();
             rampes_neutres(&noms);
-            let mut v = enumerer();
-            rendre_garde(&mut v);
-            let phys = Arc::new(Mutex::new(v));
+            let phys = Ecrans::default();
+            let mut f = Fil::new(Ddc, phys.clone(), garde());
+            f.relire();
             let (fil, rx) = mpsc::channel();
-            let p = phys.clone();
             // le DDC/CI est lent (50 ms par ordre, 1 s pour les entrées) : un fil à part
-            let _ = std::thread::Builder::new().name("ddc".into()).spawn(move || Fil { phys: p, ecrit: BTreeMap::new(), origines: BTreeMap::new(), dernier: BTreeMap::new(), garde: false }.tourner(rx));
+            let _ = std::thread::Builder::new().name("ddc".into()).spawn(move || f.tourner(rx));
             Win { noms, phys, fil, reglages: Reglages::new(), loupe: false, rampes: vec![] }
         }
 
@@ -455,151 +386,52 @@ mod win {
             }
             let _ = self.fil.send(Ordre::Relire);
         }
-    }
 
-    fn verrou(p: &Mutex<Vec<Phys>>) -> std::sync::MutexGuard<'_, Vec<Phys>> {
-        p.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Le fil du DDC/CI : seul à se servir des poignées après le démarrage.
-    struct Fil {
-        phys: Arc<Mutex<Vec<Phys>>>,
-        ecrit: BTreeMap<String, u32>,
-        /// rétroéclairage d'origine des écrans vus, même débranchés depuis
-        origines: BTreeMap<String, u32>,
-        dernier: BTreeMap<String, Option<u8>>,
-        garde: bool,
-    }
-
-    impl Fil {
-        fn tourner(mut self, rx: mpsc::Receiver<Ordre>) {
-            while let Ok(o) = rx.recv() {
-                let lot: Vec<Ordre> = std::iter::once(o).chain(rx.try_iter()).collect();
-                // un fondu envoie plus vite que l'écran ne suit : seul le dernier compte
-                let utile = lot.iter().rposition(|o| matches!(o, Ordre::Retro(_)));
-                let mut relu = false;
-                for (i, o) in lot.into_iter().enumerate() {
-                    match o {
-                        Ordre::Retro(_) if Some(i) != utile => {}
-                        Ordre::Retro(v) => {
-                            self.dernier = v;
-                            self.retro();
-                        }
-                        Ordre::Relire if relu => {}
-                        Ordre::Relire => {
-                            relu = true;
-                            self.relire();
-                        }
-                        Ordre::Entrees => self.entrees(),
-                        Ordre::Entree(id, v) => {
-                            match self.entree(&id, v) {
-                                Ok(t) => crate::avis::info(t),
-                                Err(e) => crate::avis::erreur(e),
-                            }
-                            crate::tray::send(crate::tray::Event::Ecrans);
-                        }
-                    }
-                }
+        fn finir(&mut self, d: Duration) {
+            let (tx, rx) = mpsc::channel();
+            if self.fil.send(Ordre::Fini(tx)).is_ok() {
+                let _ = rx.recv_timeout(d);
             }
-        }
-
-        fn liste(&self) -> Vec<Phys> {
-            verrou(&self.phys).clone()
-        }
-
-        fn retro(&mut self) {
-            let v = self.liste();
-            let voulu: Vec<(usize, &str, u32, u32)> = v
-                .iter()
-                .filter_map(|p| {
-                    let r = p.retro?;
-                    Some((p.h, p.id.as_str(), r.orig, self.dernier.get(&p.id).copied().flatten().map_or(r.orig, |x| r.brut(x))))
-                })
-                .collect();
-            let change = voulu.iter().any(|(_, _, orig, x)| x != orig);
-            if change && !self.garde {
-                let m: BTreeMap<&str, u32> = voulu.iter().map(|(_, id, orig, _)| (*id, *orig)).collect();
-                if let Ok(j) = serde_json::to_vec(&m) {
-                    let _ = std::fs::create_dir_all(crate::ecran::model::dossier());
-                    let _ = socle::paths::write_atomic(&garde(), &j);
-                }
-                self.garde = true;
-            }
-            for (h, id, _, x) in &voulu {
-                if self.ecrit.get(*id) != Some(x) {
-                    ecrire_retro(*h, *x);
-                    self.ecrit.insert(id.to_string(), *x);
-                }
-            }
-            if !change && self.garde {
-                let _ = std::fs::remove_file(garde());
-                self.garde = false;
-            }
-        }
-
-        /// Écrans branchés, débranchés ou revenus : nouvelles poignées, valeurs d'origine gardées.
-        fn relire(&mut self) {
-            let avant = self.liste();
-            for p in &avant {
-                if let Some(r) = p.retro {
-                    self.origines.insert(p.id.clone(), r.orig);
-                }
-            }
-            let mut v = enumerer();
-            for p in &mut v {
-                if let Some(a) = avant.iter().find(|a| a.id == p.id) {
-                    (p.entrees, p.entree) = (a.entrees.clone(), a.entree);
-                    // écran pas encore réveillé : il répondra au prochain ordre
-                    p.retro = p.retro.or(a.retro);
-                }
-                if let (Some(r), Some(o)) = (p.retro.as_mut(), self.origines.get(&p.id)) {
-                    r.orig = *o;
-                }
-            }
-            *verrou(&self.phys) = v;
-            fermer(&avant);
-            self.ecrit.clear();
-            if self.dernier.values().any(Option::is_some) {
-                self.garde = false; // un nouvel écran a peut-être rejoint la liste à noter
-                self.retro();
-            }
-            crate::tray::send(crate::tray::Event::Ecrans);
-        }
-
-        fn noter(&self, id: &str, entrees: Option<Vec<u8>>, entree: Option<u8>) {
-            if let Some(p) = verrou(&self.phys).iter_mut().find(|p| p.id == id) {
-                if let Some(e) = entrees {
-                    p.entrees = e;
-                }
-                if entree.is_some() {
-                    p.entree = entree;
-                }
-            }
-        }
-
-        fn entrees(&self) {
-            for p in self.liste().iter().filter(|p| p.h != 0) {
-                let liste = p.entrees.is_empty().then(|| annoncees(p.h));
-                self.noter(&p.id, liste, lire_entree(p.h));
-            }
-            crate::tray::send(crate::tray::Event::Ecrans);
-        }
-
-        fn entree(&self, id: &str, v: Voulu) -> Result<String, String> {
-            let p = self.liste().into_iter().find(|p| p.id == id && p.h != 0).ok_or_else(|| socle::tr!("Écran injoignable").to_string())?;
-            let liste = if p.entrees.is_empty() { annoncees(p.h) } else { p.entrees };
-            let r = entree::changer(id, v, &liste, &mut Ddc { h: p.h, id });
-            self.noter(id, Some(liste), lire_entree(p.h));
-            r
         }
     }
 
-    struct Ddc<'a> {
+    /// Le vrai DDC/CI.
+    struct Ddc;
+
+    impl Bus for Ddc {
+        fn enumerer(&mut self) -> Vec<Phys> {
+            enumerer()
+        }
+        fn fermer(&mut self, v: &[Phys]) {
+            fermer(v);
+        }
+        fn lire(&mut self, h: usize) -> Option<u32> {
+            let (mut min, mut cur, mut max) = (0, 0, 0);
+            (h != 0 && unsafe { GetMonitorBrightness(h as HANDLE, &mut min, &mut cur, &mut max) } != 0 && max > min).then_some(cur)
+        }
+        fn ecrire(&mut self, h: usize, v: u32) -> bool {
+            h != 0 && unsafe { SetMonitorBrightness(h as HANDLE, v) } != 0
+        }
+        fn attendre(&mut self) {
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        fn annoncees(&mut self, h: usize) -> Vec<u8> {
+            annoncees(h)
+        }
+        fn entree(&mut self, h: usize) -> Option<u8> {
+            lire_entree(h)
+        }
+        fn changer(&mut self, p: &Phys, v: Voulu) -> Result<String, String> {
+            entree::changer(&p.id, v, &p.entrees, &mut Prise { h: p.h, id: &p.id })
+        }
+    }
+
+    struct Prise<'a> {
         h: usize,
         id: &'a str,
     }
 
-    impl entree::Prise for Ddc<'_> {
+    impl entree::Prise for Prise<'_> {
         fn lire(&mut self) -> Option<u8> {
             lire_entree(self.h)
         }
@@ -637,17 +469,6 @@ mod win {
                 println!("{} · {:?} · {:?} · actuelle {:?}", p.nom, p.retro.map(|r| (r.min, r.orig, r.max)), annoncees(p.h).iter().map(|c| entree::nom(*c)).collect::<Vec<_>>(), lire_entree(p.h).map(entree::nom));
             }
             fermer(&v);
-        }
-
-        #[test]
-        fn garde_ancienne_et_nouvelle() {
-            let g: Garde = serde_json::from_str("[4,50]").unwrap();
-            assert_eq!((g.valeur(1, "x"), g.valeur(2, "x")), (Some(50), None));
-            let g: Garde = serde_json::from_str(r#"{"x":7}"#).unwrap();
-            assert_eq!((g.valeur(9, "x"), g.valeur(0, "y")), (Some(7), None));
-            // aller et retour exact du rétroéclairage (plage 0 à 50 d'un écran réel)
-            let r = Retro { min: 0, max: 50, orig: 4 };
-            assert_eq!((r.pct(), r.brut(r.pct())), (8, 4));
         }
     }
 }

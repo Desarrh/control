@@ -7,5 +7,6 @@ pub mod entree;
 pub mod hdr;
 pub mod model;
 pub mod panneau;
+pub mod retro;
 
 pub use panneau::Module;

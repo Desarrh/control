@@ -93,10 +93,20 @@ impl Module {
         match self.audio.sessions() {
             Ok(s) => {
                 for x in s.iter().filter(|x| !self.vues.contains(&x.app)) {
-                    if let Some(n) = self.sortie_voulue(&x.app)
-                        && let Err(e) = envoyer(&*self.audio, &self.sorties, x, Some(&n)) {
-                            avis::erreur(e);
+                    let voulue = self.sortie_voulue(&x.app);
+                    // partie pendant une scène, finie depuis : Windows l'envoie encore là-bas
+                    let rendre = self.moteur.reglages.a_rendre.contains(&x.app) && !self.moteur.routees.contains(&x.app);
+                    if voulue.is_none() && !rendre {
+                        continue;
+                    }
+                    match envoyer(&*self.audio, &self.sorties, x, voulue.as_deref()) {
+                        Ok(()) if rendre => {
+                            self.moteur.reglages.a_rendre.remove(&x.app);
+                            self.moteur.sale = true;
                         }
+                        Ok(()) => {}
+                        Err(e) => avis::erreur(e),
+                    }
                 }
                 self.moteur.synchroniser(&*self.audio, &s, &mut self.vues);
                 // relire si on vient d'appliquer un volume mémorisé
@@ -117,11 +127,19 @@ impl Module {
     pub fn sorties_scene(&mut self, v: Vec<(String, String)>) {
         let avant = std::mem::replace(&mut self.scene, v);
         self.moteur.routees = self.scene.iter().map(|(a, _)| a.clone()).collect();
+        let n = self.moteur.reglages.a_rendre.len();
+        self.moteur.reglages.a_rendre.extend(self.moteur.routees.iter().cloned());
+        self.moteur.sale |= self.moteur.reglages.a_rendre.len() != n;
         self.rafraichir();
         let touchees: Vec<String> = avant.iter().chain(&self.scene).map(|(a, _)| a.clone()).collect();
         for s in self.sessions.iter().filter(|s| touchees.contains(&s.app)) {
-            if let Err(e) = envoyer(&*self.audio, &self.sorties, s, self.sortie_voulue(&s.app).as_deref()) {
-                avis::erreur(e);
+            match envoyer(&*self.audio, &self.sorties, s, self.sortie_voulue(&s.app).as_deref()) {
+                Ok(()) if !self.moteur.routees.contains(&s.app) => {
+                    self.moteur.reglages.a_rendre.remove(&s.app);
+                    self.moteur.sale = true;
+                }
+                Ok(()) => {}
+                Err(e) => avis::erreur(e),
             }
         }
         self.rafraichir();
@@ -154,15 +172,44 @@ impl Module {
         match self.audio.set_sortie(&s.id) {
             Ok(()) => {
                 self.rafraichir();
-                Some(tr!("Sortie : {s}", s = nom_court(&s.nom)))
+                Some(self.dire_sortie(&s))
             }
             Err(e) => Some(e),
         }
     }
 
+    /// Nom montré d'une sortie.
+    pub fn nom<'a>(&self, s: &'a Sortie) -> &'a str {
+        nom_montre(&self.sorties, &s.nom)
+    }
+
+    fn dire_sortie(&self, s: &Sortie) -> String {
+        tr!("Sortie : {s}", s = self.nom(s))
+    }
+
+    /// Volume général changé ailleurs (touches du clavier, Windows). Vrai si l'infobulle change.
+    pub fn general_change(&mut self, v: f32, muet: bool) -> bool {
+        let avant = std::mem::replace(&mut self.general, (v, muet));
+        (pct(avant.0), avant.1) != (pct(v), muet)
+    }
+
+    /// Son de Windows revenu depuis le lancement.
+    pub fn brancher(&mut self, audio: Box<dyn Audio>) {
+        self.audio = audio;
+        self.vues.clear();
+        self.rafraichir();
+    }
+
+    /// Fin propre : les volumes du jeu en cours ne lui survivent pas.
+    pub fn quitter(&mut self) {
+        if let Some(pid) = self.moteur.actif.as_ref().map(|a| a.pid) {
+            self.fin(pid);
+        }
+    }
+
     /// Une ligne pour l'infobulle et l'accueil : sortie et volume.
     pub fn resume(&self) -> String {
-        let s = self.sorties.iter().find(|s| s.defaut).map(|s| nom_court(&s.nom)).unwrap_or(tr!("aucune sortie"));
+        let s = self.sorties.iter().find(|s| s.defaut).map(|s| self.nom(s)).unwrap_or(tr!("aucune sortie"));
         let v = arrondi_pct(self.general.0);
         if self.general.1 { format!("{s} · {v} ({})", tr!("muet")) } else { format!("{s} · {v}") }
     }
@@ -189,11 +236,12 @@ impl Module {
     pub fn molette_icone(&mut self, crans: i32) -> String {
         let (g, _) = self.audio.general().unwrap_or(self.general);
         let v = (g + crans as f32 * PAS).clamp(0.0, 1.0);
-        if let Err(e) = self.audio.set_general(v) {
-            return tr!("Volume : {e}", e = e);
+        match regler_general(&*self.audio, v) {
+            Ok(g) => self.general = g,
+            Err(e) => return tr!("Volume : {e}", e = e),
         }
-        self.general = (v, false);
-        tr!("Volume {v}", v = arrondi_pct(v))
+        let t = tr!("Volume {v}", v = arrondi_pct(v));
+        if self.general.1 { format!("{t} ({})", tr!("muet")) } else { t }
     }
 
     /// Raccourcis de l'appli au premier plan : volume ou sourdine. Monter le son le rétablit.
@@ -227,7 +275,7 @@ impl Module {
         match self.audio.set_sortie(&s.id) {
             Ok(()) => {
                 self.rafraichir();
-                tr!("Sortie : {s}", s = nom_court(&s.nom))
+                self.dire_sortie(s)
             }
             Err(e) => e,
         }
@@ -237,7 +285,7 @@ impl Module {
     pub fn sortie_nommee(&mut self, q: &str) -> Option<String> {
         let sorties = self.audio.sorties().unwrap_or_default();
         let s = choisir_sortie(&sorties, q)?.clone();
-        Some(if s.defaut { tr!("Sortie : {s}", s = nom_court(&s.nom)) } else { self.choisir_sortie(&s) })
+        Some(if s.defaut { self.dire_sortie(&s) } else { self.choisir_sortie(&s) })
     }
 
     pub fn sortie_actuelle(&self) -> Option<String> {
@@ -323,7 +371,7 @@ impl Module {
         crate::dessin::section(ui, |ui| {
         socle::ui::section_header(ui, pal, tr!("SORTIE"));
         for s in &self.sorties {
-            let r = ui.add_sized([largeur, crate::dessin::haut(ui, 30.0)], egui::Button::selectable(s.defaut, nom_court(&s.nom)).right_text(""));
+            let r = ui.add_sized([largeur, crate::dessin::haut(ui, 30.0)], egui::Button::selectable(s.defaut, self.nom(s)).right_text(""));
             if r.on_hover_text(&s.nom).clicked() && !s.defaut {
                 act.push(Action::Sortie(s.id.clone()));
             }
@@ -352,7 +400,7 @@ impl Module {
             let crete = self.cretes.1.iter().find(|(a, _)| *a == s.app).map_or(0.0, |x| x.1);
             let ic = if s.app == "systeme" { Icon::Settings } else { Icon::Audio };
             let nom = if s.app == "systeme" { tr!("Sons système") } else { s.nom.as_str() };
-            let mut sortie = s.sortie.as_ref().map(|id| self.sorties.iter().find(|o| o.id == *id).map_or(tr!("Débranchée"), |o| nom_court(&o.nom)).to_string());
+            let mut sortie = s.sortie.as_ref().map(|id| self.sorties.iter().find(|o| o.id == *id).map_or(tr!("Débranchée"), |o| o.nom.as_str()).to_string());
             let avant = sortie.clone();
             let choix = (s.app != "systeme" && self.sorties.len() > 1).then_some((&mut sortie, &self.sorties[..]));
             let r = ligne(ui, pal, lg, tex.as_ref(), ic, nom, s.volume, s.muet, crete, &mut self.molette, choix);
@@ -372,17 +420,15 @@ impl Module {
         });
         crate::dessin::section(ui, |ui| {
         socle::ui::section_header(ui, pal, tr!("BASCULE AUTOMATIQUE"));
-        let noms: Vec<String> = self.sorties.iter().map(|s| nom_court(&s.nom).to_string()).collect();
+        let sorties = &self.sorties;
         let r = &mut self.moteur.reglages;
         let mut change = false;
         ui.horizontal(|ui| {
             for (lbl, champ, id) in [(tr!("Prioritaire"), &mut r.prioritaire, "prio"), (tr!("Repli"), &mut r.repli, "repli")] {
                 ui.label(egui::RichText::new(lbl).color(pal.muted)).on_hover_text(tr!("Dès qu'elle est branchée"));
-                egui::ComboBox::from_id_salt(id).width(200.0).selected_text(if champ.is_empty() { tr!("Aucune") } else { champ.as_str() }).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt(id).width(200.0).selected_text(if champ.is_empty() { tr!("Aucune") } else { nom_montre(sorties, champ) }).show_ui(ui, |ui| {
                     change |= ui.selectable_value(champ, String::new(), tr!("Aucune")).changed();
-                    for n in &noms {
-                        change |= ui.selectable_value(champ, n.clone(), n).changed();
-                    }
+                    change |= choix_sorties(ui, sorties, champ);
                 });
             }
         });
@@ -395,9 +441,7 @@ impl Module {
     fn appliquer(&mut self, a: Action) {
         let r = match a {
             Action::Sortie(id) => self.audio.set_sortie(&id).map(|_| self.rafraichir()),
-            Action::General(v) => self.audio.set_general(v).map(|_| {
-                self.general = (v, if v > 0.0 { false } else { self.general.1 });
-            }),
+            Action::General(v) => regler_general(&*self.audio, v).map(|g| self.general = g),
             Action::GeneralMuet(m) => self.audio.set_general_muet(m).map(|_| {
                 self.general.1 = m;
             }),
@@ -436,6 +480,19 @@ impl Module {
             avis::erreur(e);
         }
     }
+}
+
+/// Les sorties dans une liste déroulante : nom court montré, nom entier retenu.
+pub fn choix_sorties(ui: &mut Ui, sorties: &[Sortie], v: &mut String) -> bool {
+    let actuelle = choisir_sortie(sorties, v).filter(|_| !v.is_empty()).map(|s| s.id.clone());
+    let mut change = false;
+    for s in sorties {
+        if ui.selectable_label(actuelle.as_ref() == Some(&s.id), nom_montre(sorties, &s.nom)).on_hover_text(&s.nom).clicked() && actuelle.as_ref() != Some(&s.id) {
+            *v = s.nom.clone();
+            change = true;
+        }
+    }
+    change
 }
 
 /// Largeur de la liste des sorties au bout d'une ligne.
@@ -482,11 +539,12 @@ fn ligne(ui: &mut Ui, pal: &Colors, largeur: f32, tex: Option<&TextureHandle>, i
             out.1 = true;
         }
         if let Some((v, sorties)) = sortie {
-            let texte = v.clone().unwrap_or_else(|| tr!("Par défaut").into());
+            let texte = v.as_ref().map_or(tr!("Par défaut"), |n| nom_montre(sorties, n)).to_string();
             egui::ComboBox::from_id_salt(("sortie-app", nom)).width(L_SORTIE).truncate().selected_text(egui::RichText::new(texte).size(12.5)).show_ui(ui, |ui| {
                 ui.selectable_value(v, None, tr!("Par défaut"));
-                for s in sorties {
-                    ui.selectable_value(v, Some(nom_court(&s.nom).to_string()), nom_court(&s.nom));
+                let mut n = v.clone().unwrap_or_default();
+                if choix_sorties(ui, sorties, &mut n) {
+                    *v = Some(n);
                 }
             });
         }
@@ -552,6 +610,57 @@ mod tests {
         m.rafraichir();
         assert_eq!(m.sortie_de("discord"), None);
         assert_eq!(m.moteur.reglages.sorties_apps.len(), 1);
+    }
+
+    /// Quitter Control en plein jeu rend les volumes.
+    #[test]
+    fn quitter_pendant_un_jeu() {
+        crate::essai::dossier("son");
+        let mut r = Reglages::default();
+        r.profils.push(Profil { nom: "Star".into(), declencheur: "valorant".into(), regles: parse_regles("discord 20").unwrap() });
+        let mut m = Module::new(Box::new(crate::son::audio::Faux::demo()), r);
+        let vol = |m: &Module| pct(m.sessions.iter().find(|s| s.app == "discord").unwrap().volume);
+        m.moteur.premier_plan(&*m.audio, "valorant", 42);
+        m.rafraichir();
+        assert_eq!(vol(&m), 20);
+        m.quitter();
+        assert_eq!((vol(&m), m.moteur.actif.is_none()), (100, true));
+    }
+
+    /// Appli fermée avant la fin de la scène : rendue quand elle rejoue, même après un
+    /// redémarrage.
+    #[test]
+    fn appli_fermee_pendant_une_scene() {
+        crate::essai::dossier("son");
+        #[derive(Clone)]
+        struct Win(std::rc::Rc<crate::son::audio::Faux>);
+        impl Audio for Win {
+            fn sessions(&self) -> Result<Vec<Session>, String> { self.0.sessions() }
+            fn set_volume(&self, a: &str, v: f32) -> Result<(), String> { self.0.set_volume(a, v) }
+            fn set_muet(&self, a: &str, m: bool) -> Result<(), String> { self.0.set_muet(a, m) }
+            fn general(&self) -> Result<(f32, bool), String> { self.0.general() }
+            fn set_general(&self, v: f32) -> Result<(), String> { self.0.set_general(v) }
+            fn set_general_muet(&self, m: bool) -> Result<(), String> { self.0.set_general_muet(m) }
+            fn sorties(&self) -> Result<Vec<Sortie>, String> { self.0.sorties() }
+            fn set_sortie(&self, id: &str) -> Result<(), String> { self.0.set_sortie(id) }
+            fn set_sortie_app(&self, a: &str, id: Option<&str>) -> Result<(), String> { self.0.set_sortie_app(a, id) }
+            fn cretes(&self) -> (f32, Vec<(String, f32)>) { self.0.cretes() }
+        }
+        let w = Win(std::rc::Rc::new(crate::son::audio::Faux::demo()));
+        let mut m = Module::new(Box::new(w.clone()), Reglages::default());
+        m.sorties_scene(vec![("opera".into(), "Speakers".into()), ("discord".into(), "Speakers".into())]);
+        let i = w.0.0.lock().unwrap().sessions.iter().position(|s| s.app == "opera").unwrap();
+        let ferme = w.0.0.lock().unwrap().sessions.remove(i);
+        assert_eq!(ferme.sortie.as_deref(), Some("enceintes"));
+        m.rafraichir();
+        m.sorties_scene(vec![]);
+        assert_eq!(m.sortie_de("discord"), None);
+        assert_eq!(m.moteur.reglages.a_rendre.iter().collect::<Vec<_>>(), ["opera"]);
+        // le lendemain
+        let mut m = Module::new(Box::new(w.clone()), m.moteur.reglages.clone());
+        w.0.0.lock().unwrap().sessions.push(ferme);
+        m.rafraichir();
+        assert_eq!((m.sortie_de("opera"), m.moteur.reglages.a_rendre.len()), (None, 0));
     }
 
     #[test]

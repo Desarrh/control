@@ -6,7 +6,7 @@ use super::reglages::{Coin, Reglages};
 use super::{capteurs, etw, jeux, ping};
 use std::cell::RefCell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::SystemTime;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -26,15 +26,12 @@ const ROUGE: u32 = 0x3B3BE5;
 
 /// Fenêtre de contrôle (jamais affichée) : reçoit la minuterie et les commandes.
 static CTRL: AtomicIsize = AtomicIsize::new(0);
-/// États publiés pour l'onglet : visible, forçage (0 auto, 1 affiché, 2 masqué), images/s, source GPU.
+/// États publiés pour l'onglet : visible, images/s, source GPU.
 static VISIBLE: AtomicBool = AtomicBool::new(false);
-static FORCE: AtomicU8 = AtomicU8::new(0);
 static FPS: AtomicU32 = AtomicU32::new(0);
 static SOURCE_GPU: Mutex<&'static str> = Mutex::new("");
 /// Jeux et exclusions venus des fiches par jeu (ajoutés à ceux des réglages, jamais enregistrés).
 static FICHES: Mutex<(Vec<String>, Vec<String>)> = Mutex::new((Vec::new(), Vec::new()));
-/// Forçage valable jusqu'à `commander(AUTO)` (sinon il tombe quand le premier plan change).
-const DURABLE: u32 = u32::MAX;
 /// Le HUD est visible et affiche le ping : le thread de ping ne travaille que dans ce cas.
 static PING_ACTIF: AtomicBool = AtomicBool::new(false);
 
@@ -50,7 +47,9 @@ struct App {
     r_mtime: Option<SystemTime>,
     dossiers: Vec<String>,
     capteurs: capteurs::Capteurs,
-    /// Forçage manuel (raccourci, CLI) : valable tant que le même processus est au premier plan.
+    /// affichage imposé par les réglages, une scène ou la ligne de commande (None : automatique)
+    base: Option<bool>,
+    /// Raccourci : devant `base`, tant que le même processus est au premier plan.
     force: Option<bool>,
     force_pid: u32,
     visible: bool,
@@ -80,11 +79,6 @@ pub fn arreter() {
 
 pub fn visible() -> bool {
     VISIBLE.load(Ordering::Relaxed)
-}
-
-/// 0 automatique, 1 forcé affiché, 2 forcé masqué.
-pub fn mode() -> u8 {
-    FORCE.load(Ordering::Relaxed)
 }
 
 pub fn images_par_seconde() -> u32 {
@@ -158,6 +152,7 @@ fn boucle() {
         exclus: Vec::new(),
         dossiers: jeux::bibliotheque(),
         capteurs: capteurs::Capteurs::new(),
+        base: r.mode.impose(),
         force: None,
         force_pid: 0,
         visible: false,
@@ -217,8 +212,14 @@ unsafe fn creer_fenetres() -> (HWND, HWND) {
 
 // --- rafraîchissement -------------------------------------------------------------------------
 
+/// Une décimale, avec la virgule du français ou le point.
 fn fmt1(v: f64) -> String {
-    format!("{v:.1}").replace('.', ",")
+    decimale(v, socle::i18n::current() == "fr")
+}
+
+fn decimale(v: f64, virgule: bool) -> String {
+    let s = format!("{v:.1}");
+    if virgule { s.replace('.', ",") } else { s }
 }
 
 fn go(o: u64) -> String {
@@ -240,11 +241,11 @@ fn tick() {
         a.exclus = fusion(&a.r.exclus, &fe);
         let premier = jeux::premier_plan();
         let pid = premier.as_ref().map(|p| p.pid).unwrap_or(0);
-        if a.force.is_some() && a.force_pid != DURABLE && pid != a.force_pid {
+        if a.force.is_some() && pid != a.force_pid {
             a.force = None;
         }
         let auto = premier.as_ref().is_some_and(|p| jeux::est_jeu(p, &a.dossiers, &a.jeux, &a.exclus, a.r.plein_ecran));
-        a.visible = a.force.unwrap_or(auto) && !jeux::plein_ecran_exclusif();
+        a.visible = a.force.or(a.base).unwrap_or(auto) && !jeux::plein_ecran_exclusif();
         a.cible = premier;
         PING_ACTIF.store(a.visible && a.r.elements.ping, Ordering::Relaxed);
         if a.visible {
@@ -255,7 +256,6 @@ fn tick() {
             unsafe { ShowWindow(a.overlay, SW_HIDE) };
         }
         VISIBLE.store(a.visible, Ordering::Relaxed);
-        FORCE.store(a.force.map_or(0, |v| if v { 1 } else { 2 }), Ordering::Relaxed);
     });
 }
 
@@ -300,7 +300,7 @@ fn mesurer(a: &mut App) {
             v += &format!("  {t:.0} °C");
         }
         if let Some((u, t)) = g.vram {
-            v += &if t > 0 { format!("  {}/{:.0} Go", go(u), t as f64 / (1u64 << 30) as f64) } else { format!("  {} Go", go(u)) };
+            v += &if t > 0 { format!("  {}/{:.0} {}", go(u), t as f64 / (1u64 << 30) as f64, socle::tr!("Go")) } else { format!("  {} {}", go(u), socle::tr!("Go")) };
         }
         let chaud = g.temp.is_some_and(|t| t >= 83.0);
         l.push(("GPU".into(), v, if chaud { ROUGE } else { TEXTE }));
@@ -310,7 +310,7 @@ fn mesurer(a: &mut App) {
     }
     if e.ram {
         let (u, t) = capteurs::ram();
-        l.push(("RAM".into(), format!("{}/{:.0} Go", go(u), t as f64 / (1u64 << 30) as f64), TEXTE));
+        l.push(("RAM".into(), format!("{}/{:.0} {}", go(u), t as f64 / (1u64 << 30) as f64, socle::tr!("Go")), TEXTE));
     }
     if e.ping {
         let v = match ping::dernier() {
@@ -421,13 +421,13 @@ unsafe fn dessiner(a: &App, hwnd: HWND) {
 
 fn commande(code: usize) {
     avec(|a| {
-        let pid = a.cible.as_ref().map(|c| c.pid).unwrap_or(0);
-        (a.force, a.force_pid) = match code {
-            BASCULER => (Some(!a.visible), pid),
-            AFFICHER => (Some(true), DURABLE),
-            MASQUER => (Some(false), DURABLE),
-            _ => (None, 0),
-        };
+        if code == BASCULER {
+            a.force = Some(!a.visible);
+            a.force_pid = a.cible.as_ref().map_or(0, |c| c.pid);
+        } else {
+            a.force = None;
+            a.base = match code { AFFICHER => Some(true), MASQUER => Some(false), _ => None };
+        }
     });
     tick();
 }
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn nombres() {
-        assert_eq!(fmt1(2.25), "2,2");
+        assert_eq!((decimale(2.25, true).as_str(), decimale(2.25, false).as_str()), ("2,2", "2.2"));
         assert_eq!(go(1 << 30), "1,0");
     }
 

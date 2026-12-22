@@ -4,6 +4,7 @@
 use crate::son::audio::wasapi::{com, enumerator};
 use std::sync::mpsc;
 use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::core::{PCWSTR, Ref, implement};
@@ -11,8 +12,10 @@ use windows::core::{PCWSTR, Ref, implement};
 pub enum Signal {
     /// une app vient d'ouvrir une session audio
     NouvelleSession,
-    /// sortie par défaut ou liste des périphériques changée
+    /// sortie par défaut ou liste des périphériques (micros compris) changée
     Peripheriques,
+    /// volume général (0 à 1) et sourdine, changés par n'importe qui
+    General(f32, bool),
 }
 
 type Puits = std::sync::Arc<dyn Fn(Signal) + Send + Sync>;
@@ -27,6 +30,19 @@ impl IAudioSessionNotification_Impl for Sessions_Impl {
     }
 }
 
+#[implement(IAudioEndpointVolumeCallback)]
+struct General(Puits);
+
+impl IAudioEndpointVolumeCallback_Impl for General_Impl {
+    fn OnNotify(&self, d: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+        // SAFETY : Windows donne une structure valable le temps de l'appel
+        if let Some(d) = unsafe { d.as_ref() } {
+            (self.0)(Signal::General(d.fMasterVolume, d.bMuted.as_bool()));
+        }
+        Ok(())
+    }
+}
+
 #[implement(IMMNotificationClient)]
 struct Peripheriques(Puits, mpsc::Sender<()>);
 
@@ -37,6 +53,7 @@ impl IMMNotificationClient_Impl for Peripheriques_Impl {
         Ok(())
     }
     fn OnDeviceAdded(&self, _id: &PCWSTR) -> windows::core::Result<()> {
+        (self.0)(Signal::Peripheriques); // jamais vu : pas toujours de changement d'état ensuite
         Ok(())
     }
     fn OnDeviceRemoved(&self, _id: &PCWSTR) -> windows::core::Result<()> {
@@ -66,7 +83,8 @@ pub fn start(puits: impl Fn(Signal) + Send + Sync + 'static) {
         if unsafe { en.RegisterEndpointNotificationCallback(&client) }.is_err() {
             return;
         }
-        let notif: IAudioSessionNotification = Sessions(puits).into();
+        let notif: IAudioSessionNotification = Sessions(puits.clone()).into();
+        let general: IAudioEndpointVolumeCallback = General(puits).into();
         loop {
             // abonnement aux sessions de toutes les sorties (une app peut jouer ailleurs que sur
             // celle par défaut)
@@ -79,11 +97,19 @@ pub fn start(puits: impl Fn(Signal) + Send + Sync + 'static) {
                     let _ = m.GetSessionEnumerator(); // nécessaire pour recevoir les notifications
                 }
             }
+            // volume général : touches du clavier, mixeur de Windows, autres applis
+            let volume: Option<IAudioEndpointVolume> = unsafe { en.GetDefaultAudioEndpoint(eRender, eConsole).and_then(|d| d.Activate(CLSCTX_ALL, None)).ok() };
+            if let Some(v) = &volume {
+                let _ = unsafe { v.RegisterControlChangeNotify(&general) };
+            }
             if rx.recv().is_err() {
                 return;
             }
             // plusieurs signaux pour un même branchement : un seul réabonnement
             while rx.try_recv().is_ok() {}
+            if let Some(v) = &volume {
+                let _ = unsafe { v.UnregisterControlChangeNotify(&general) };
+            }
             for m in &mgrs {
                 unsafe {
                     let _ = m.UnregisterSessionNotification(&notif);

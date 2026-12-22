@@ -42,3 +42,4 @@ rappel du soir = evening reminder
 rituel du soir = bedtime ritual
 session verrouillée = session locked
 session déverrouillée = session unlocked
+réveil = wake-up

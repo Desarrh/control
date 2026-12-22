@@ -18,6 +18,8 @@ const SONDAGE_MEDIA: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(20);
 const SONDAGE_EXE: Duration = Duration::from_secs(30);
 const CACHE: Duration = Duration::from_secs(5);
+/// Minuterie dépassée de plus que ça : le PC dormait à l'heure dite.
+const RETARD: Duration = Duration::from_secs(10);
 
 /// Alias valables dans toutes les langues de Windows : (noms normalisés, GUID).
 const ALIAS: [(&[&str], &str); 4] = [
@@ -26,6 +28,13 @@ const ALIAS: [(&[&str], &str); 4] = [
     (&["economie d'energie", "power saver"], "a1841308-3541-4fab-bc81-f71556f20b4a"),
     (&["performances optimales", "ultimate performance"], "e9a42b02-d5df-448d-aa00-03f14749eb61"),
 ];
+
+static ECRAN_GARDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Notre anti-veille garde l'écran allumé (à ne pas prendre pour une vidéo, voir `presence`).
+pub fn ecran_garde() -> bool {
+    ECRAN_GARDE.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Ce que le module demande à Windows.
 trait Systeme: Send {
@@ -62,6 +71,7 @@ impl Default for Reglages {
     }
 }
 
+#[derive(Clone)]
 enum Minuterie {
     Aucune,
     /// veille à `fin` ; `quand` = heure affichée
@@ -70,6 +80,7 @@ enum Minuterie {
     Video { vu: bool, silence: Option<Instant>, sondage: Instant },
 }
 
+#[derive(Clone)]
 enum Cafe {
     Non,
     Jusque(Instant),
@@ -94,8 +105,13 @@ type Lecture = (Instant, Vec<(String, String)>, Option<String>);
 
 pub struct Module {
     sys: Box<dyn Systeme>,
-    /// plan d'avant (GUID), pour `retablir`
+    /// plan d'avant le jeu ou la scène en cours (GUID), pour `rendre`
     pub avant: Option<String>,
+    /// plan d'avant le premier choix fait à la main, pour `retablir`
+    origine: Option<String>,
+    /// minuterie et anti-veille mises par l'utilisateur avant la scène en cours
+    scene_min: Option<Minuterie>,
+    scene_cafe: Option<Cafe>,
     cache: RefCell<Option<Lecture>>,
     min: Minuterie,
     alerte: bool,
@@ -163,7 +179,7 @@ impl Module {
     }
 
     fn avec(sys: Box<dyn Systeme>, r: Reglages) -> Self {
-        Module { sys, avant: None, cache: RefCell::new(None), min: Minuterie::Aucune, alerte: false, cafe: Cafe::Non, eveil: None, r, sale: false }
+        Module { sys, avant: None, origine: None, scene_min: None, scene_cafe: None, cache: RefCell::new(None), min: Minuterie::Aucune, alerte: false, cafe: Cafe::Non, eveil: None, r, sale: false }
     }
 
     // --- plans d'alimentation -----------------------------------------------------------------
@@ -189,18 +205,42 @@ impl Module {
         Some(plans.into_iter().find(|p| p.0 == a).map_or(a, |p| p.1))
     }
 
-    /// Active un plan (GUID, alias ou nom). Le plan d'avant est noté pour `retablir`.
-    pub fn activer(&mut self, plan: &str) -> Result<String, String> {
+    /// Active un plan (GUID, alias ou nom). Renvoie le texte et le plan d'avant, s'il a changé.
+    fn poser(&mut self, plan: &str) -> Result<(String, Option<String>), String> {
         let (plans, actif) = self.lire();
         let guid = trouver(&plans, plan).ok_or_else(|| tr!("Plan introuvable : {p}", p = plan))?;
         let nom = plans.iter().find(|p| p.0 == guid).map(|p| p.1.clone()).unwrap_or_default();
         if actif.as_deref() == Some(&guid) {
-            return Ok(tr!("Déjà actif : {n}", n = nom));
+            return Ok((tr!("Déjà actif : {n}", n = nom), None));
         }
         self.sys.activer(&guid).map_err(|e| tr!("Plan refusé : {e}", e = e))?;
         *self.cache.borrow_mut() = None;
-        self.avant.get_or_insert(actif.unwrap_or_default());
-        Ok(tr!("Alimentation : {n}", n = nom))
+        Ok((tr!("Alimentation : {n}", n = nom), Some(actif.unwrap_or_default())))
+    }
+
+    /// Plan choisi par l'utilisateur : il reste, même s'il est choisi pendant un jeu ou une scène.
+    pub fn activer(&mut self, plan: &str) -> Result<String, String> {
+        let (t, avant) = self.poser(plan)?;
+        // (choisi pendant un jeu : l'origine est le plan d'avant le jeu, pas celui du jeu)
+        if let Some(a) = self.avant.take().or(avant) {
+            self.origine.get_or_insert(a);
+        }
+        Ok(t)
+    }
+
+    /// Plan d'un jeu ou d'une scène : celui d'avant est noté pour `rendre`.
+    pub fn activer_pour(&mut self, plan: &str) -> Result<(), String> {
+        if let (_, Some(a)) = self.poser(plan)? {
+            self.avant.get_or_insert(a);
+        }
+        Ok(())
+    }
+
+    /// Fin du jeu ou de la scène : le plan d'avant.
+    pub fn rendre(&mut self) {
+        if let Some(g) = self.avant.take().filter(|g| !g.is_empty()) {
+            let _ = self.poser(&g);
+        }
     }
 
     /// Le plan le plus performant (« max » des scènes) : Performances optimales s'il existe,
@@ -210,9 +250,10 @@ impl Module {
         ALIAS[3].0.iter().chain(ALIAS[0].0).find_map(|n| trouver(&plans, n))
     }
 
-    /// Remet le plan d'avant. `None` : rien à faire.
+    /// Remet le tout premier plan, d'avant les choix faits ici. `None` : rien à faire.
     pub fn retablir(&mut self) -> Option<String> {
-        let guid = self.avant.take().filter(|g| !g.is_empty())?;
+        let avant = self.avant.take();
+        let guid = self.origine.take().or(avant).filter(|g| !g.is_empty())?;
         let actif = self.lire().1;
         if actif.as_deref() == Some(&guid) {
             return None;
@@ -237,6 +278,50 @@ impl Module {
         format!("{:02}:{:02}", t / 3600, t % 3600 / 60)
     }
 
+    /// Minuterie mise par la scène `Dodo` ou `IA` : celle de l'utilisateur est gardée de côté. Pareil
+    /// pour l'anti-veille.
+    pub fn debut_scene(&mut self, minuterie: bool, anti_veille: bool) {
+        if minuterie && self.scene_min.is_none() {
+            self.scene_min = Some(self.min.clone());
+        }
+        if anti_veille && self.scene_cafe.is_none() {
+            self.scene_cafe = Some(self.cafe.clone());
+        }
+    }
+
+    /// Fin de la scène : ce que l'utilisateur avait mis revient, sauf s'il y a touché depuis ou si
+    /// l'heure est passée.
+    pub fn fin_scene(&mut self, minuterie: bool, anti_veille: bool) {
+        let now = self.sys.maintenant();
+        if let Some(m) = self.scene_min.take_if(|_| minuterie) {
+            self.cacher_alerte();
+            self.min = match m {
+                Minuterie::Heure { fin, .. } if fin <= now + ALERTE => Minuterie::Aucune,
+                m => m,
+            };
+        }
+        if let Some(c) = self.scene_cafe.take_if(|_| anti_veille) {
+            self.cafe = match c {
+                Cafe::Jusque(fin) if fin <= now => Cafe::Non,
+                c => c,
+            };
+            self.appliquer_eveil();
+        }
+    }
+
+    /// Le PC sort de veille : une minuterie dépassée, ou qui attendait la fin d'une vidéo, ne le
+    /// rendort pas.
+    pub fn reveil(&mut self) {
+        let now = self.sys.maintenant();
+        if match self.min {
+            Minuterie::Heure { fin, .. } => fin <= now + ALERTE,
+            Minuterie::Video { .. } => true,
+            Minuterie::Aucune => false,
+        } {
+            self.annuler_minuterie();
+        }
+    }
+
     fn armer(&mut self, delai: Duration, quand: String) {
         self.cacher_alerte();
         self.min = Minuterie::Heure { fin: self.sys.maintenant() + delai, quand };
@@ -250,6 +335,11 @@ impl Module {
 
     /// Minuterie de mise en veille dans `min` minutes (alerte annulable 60 s avant).
     pub fn minuterie(&mut self, min: u32) -> String {
+        self.scene_min = None;
+        self.minuterie_scene(min)
+    }
+
+    pub fn minuterie_scene(&mut self, min: u32) -> String {
         let min = min.max(1);
         let quand = self.heure_dans(min as u64 * 60);
         self.armer(Duration::from_secs(min as u64 * 60), quand);
@@ -262,18 +352,25 @@ impl Module {
         let (ch, cm, cs) = self.sys.heure();
         let delta = (h as i64 * 3600 + m as i64 * 60 - (ch as i64 * 3600 + cm as i64 * 60 + cs as i64)).rem_euclid(86400);
         let quand = format!("{h:02}:{m:02}");
+        self.scene_min = None;
         self.armer(Duration::from_secs(if delta == 0 { 86400 } else { delta as u64 }), quand.clone());
         Ok(tr!("Veille à {t}", t = quand))
     }
 
     /// Mise en veille quand la lecture du panneau média s'arrête.
     pub fn minuterie_video(&mut self) -> String {
+        self.scene_min = None;
+        self.minuterie_video_scene()
+    }
+
+    pub fn minuterie_video_scene(&mut self) -> String {
         self.cacher_alerte();
         self.min = Minuterie::Video { vu: false, silence: None, sondage: self.sys.maintenant() };
         tr!("Veille en fin de vidéo").to_string()
     }
 
     pub fn annuler_minuterie(&mut self) -> Option<String> {
+        self.scene_min = None;
         self.cacher_alerte();
         (!matches!(std::mem::replace(&mut self.min, Minuterie::Aucune), Minuterie::Aucune)).then(|| tr!("Veille annulée").to_string())
     }
@@ -310,9 +407,13 @@ impl Module {
         }
         let reste = fin.saturating_duration_since(now);
         if reste.is_zero() {
+            // heure passée sans que l'alerte ait été vue jusqu'au bout : le PC dormait déjà
+            let dormait = !self.alerte || now.saturating_duration_since(fin) > RETARD;
             self.min = Minuterie::Aucune;
             self.cacher_alerte();
-            self.sys.veille();
+            if !dormait {
+                self.sys.veille();
+            }
             return None;
         }
         if reste > ALERTE {
@@ -329,6 +430,7 @@ impl Module {
     fn appliquer_eveil(&mut self) {
         let voulu = (!matches!(self.cafe, Cafe::Non)).then_some(self.r.ecran);
         if voulu != self.eveil {
+            ECRAN_GARDE.store(voulu == Some(true), std::sync::atomic::Ordering::Relaxed);
             self.sys.eveil(voulu);
             self.eveil = voulu;
         }
@@ -336,6 +438,11 @@ impl Module {
 
     /// Anti-veille pendant `min` minutes, ou jusqu'à l'arrêt.
     pub fn anti_veille(&mut self, min: Option<u32>) -> String {
+        self.scene_cafe = None;
+        self.anti_veille_scene(min)
+    }
+
+    pub fn anti_veille_scene(&mut self, min: Option<u32>) -> String {
         let (c, t) = match min {
             Some(m) => (Cafe::Jusque(self.sys.maintenant() + Duration::from_secs(m as u64 * 60)), tr!("Anti-veille : {n} min", n = m)),
             None => (Cafe::Toujours, tr!("Anti-veille activée").to_string()),
@@ -352,12 +459,14 @@ impl Module {
             return Err(tr!("{e} ne tourne pas", e = exe));
         }
         let t = tr!("Anti-veille avec {e}", e = exe);
+        self.scene_cafe = None;
         self.cafe = Cafe::Exe(exe, self.sys.maintenant() + SONDAGE_EXE);
         self.appliquer_eveil();
         Ok(t)
     }
 
     pub fn arreter_anti_veille(&mut self) -> Option<String> {
+        self.scene_cafe = None;
         let actif = !matches!(std::mem::replace(&mut self.cafe, Cafe::Non), Cafe::Non);
         self.appliquer_eveil();
         actif.then(|| tr!("Anti-veille coupée").to_string())
@@ -489,7 +598,7 @@ impl Module {
         if plans.is_empty() {
             ui.label(RichText::new(tr!("Aucun")).color(pal.muted));
         }
-        if self.avant.is_some() && ui.button(tr!("Rétablir")).on_hover_text(tr!("Rétablir")).clicked() {
+        if (self.avant.is_some() || self.origine.is_some()) && ui.button(tr!("Rétablir")).on_hover_text(tr!("Rétablir")).clicked() {
             act.push(Action::Retablir);
         }
 
@@ -717,6 +826,84 @@ mod tests {
         // déjà actif : rien à rétablir
         m.activer("balanced").unwrap();
         assert!(m.retablir().is_none());
+    }
+
+    /// La fin d'un jeu ou d'une scène rend le plan choisi, pas le tout premier.
+    #[test]
+    fn plan_choisi_rendu_apres_un_jeu() {
+        let (mut m, _) = module();
+        m.activer("économie d'énergie").unwrap();
+        m.activer_pour("performances élevées").unwrap();
+        m.activer_pour("performances élevées").unwrap();
+        m.rendre();
+        assert_eq!(m.plan_actif().as_deref(), Some("Power saver"));
+        // choisi pendant le jeu : il reste après
+        m.activer_pour("performances élevées").unwrap();
+        m.activer("balanced").unwrap();
+        m.rendre();
+        assert_eq!(m.plan_actif().as_deref(), Some("Balanced"));
+        m.activer_pour("performances élevées").unwrap();
+        m.urgence();
+        assert_eq!(m.plan_actif().as_deref(), Some("Balanced"));
+    }
+
+    /// Mis en veille à la main avant l'heure ; au réveil, le PC ne se rendort pas.
+    #[test]
+    fn minuterie_passee_pendant_la_veille() {
+        let (mut m, e) = module();
+        for prevenu in [false, true] {
+            m.minuterie(30);
+            m.tick();
+            e.lock().unwrap().ecoule += Duration::from_secs(8 * 3600);
+            if prevenu {
+                m.reveil();
+            }
+            assert!(m.tick().is_none());
+            assert!(m.veille().is_empty(), "minuterie oubliée");
+        }
+        // endormi pendant l'alerte des 60 s
+        m.minuterie(1);
+        m.tick();
+        avancer(&mut m, &e, 3600);
+        // la fin d'une vidéo d'hier ne compte plus
+        m.minuterie_video();
+        m.tick();
+        m.reveil();
+        assert!(m.tick().is_none());
+        assert_eq!(e.lock().unwrap().veilles, 0);
+        // encore loin : la minuterie tient
+        m.minuterie(90);
+        m.reveil();
+        assert!(m.tick().is_some());
+    }
+
+    /// Une scène ne perd ni l'anti-veille ni la minuterie de l'utilisateur.
+    #[test]
+    fn scene_rend_minuterie_et_anti_veille() {
+        let (mut m, e) = module();
+        m.anti_veille(None);
+        m.minuterie(90);
+        m.debut_scene(true, true);
+        m.minuterie_scene(30);
+        m.anti_veille_scene(None);
+        m.fin_scene(true, true);
+        assert!(m.anti_veille_active());
+        assert_eq!(m.tick(), Some(Duration::from_secs(89 * 60)));
+        // changée pendant la scène : c'est ce dernier choix qui reste
+        m.debut_scene(true, true);
+        m.minuterie_scene(30);
+        m.arreter_anti_veille();
+        m.minuterie(45);
+        m.fin_scene(true, true);
+        assert!(!m.anti_veille_active());
+        assert_eq!(m.tick(), Some(Duration::from_secs(44 * 60)));
+        // heure passée pendant la scène : pas de veille surprise
+        m.debut_scene(true, false);
+        m.minuterie_scene(120);
+        e.lock().unwrap().ecoule += Duration::from_secs(60 * 60);
+        m.fin_scene(true, false);
+        assert!(m.tick().is_none());
+        assert_eq!(e.lock().unwrap().veilles, 0);
     }
 
     #[test]

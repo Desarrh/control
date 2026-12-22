@@ -14,7 +14,7 @@ pub mod overlay;
 mod ping;
 pub mod reglages;
 
-use reglages::Coin;
+use reglages::{Coin, Mode};
 
 const TAILLES: [i32; 3] = [13, 16, 22];
 
@@ -25,6 +25,11 @@ pub struct Module {
     txt_exclus: String,
     txt_jeux: String,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// ce qui passe devant le mode choisi, du plus fort au plus faible : rappel du soir, scène,
+    /// ligne de commande
+    rappel: bool,
+    scene: Option<bool>,
+    commande: Option<bool>,
 }
 
 /// Une entrée par ligne, en minuscules, sans vides.
@@ -36,7 +41,7 @@ impl Module {
     /// Hors mode test, lance l'overlay (jamais en test : aucune fenêtre, aucun ETW).
     pub fn new(test: bool) -> Self {
         let r: reglages::Reglages = crate::stockage::charger("hud");
-        Module { txt_exclus: r.exclus.join("\n"), txt_jeux: r.jeux.join("\n"), r, sale: false, thread: if test { None } else { overlay::demarrer() } }
+        Module { txt_exclus: r.exclus.join("\n"), txt_jeux: r.jeux.join("\n"), r, sale: false, thread: if test { None } else { overlay::demarrer() }, rappel: false, scene: None, commande: None }
     }
 
     /// Comme l'ancien Ctrl+Maj+H. Renvoie le texte du toast.
@@ -46,9 +51,42 @@ impl Module {
         if etait { tr!("HUD masqué") } else { tr!("HUD affiché") }.to_string()
     }
 
-    /// Force l'affichage (scène Jeu) ou rend la main à l'automatique (`None`).
-    pub fn forcer(&mut self, v: Option<bool>) {
-        overlay::forcer(v);
+    /// Affichage imposé en ce moment (None : automatique).
+    fn voulu(&self) -> Option<bool> {
+        self.rappel.then_some(true).or(self.scene).or(self.commande).or(self.r.mode.impose())
+    }
+
+    fn poser(&mut self) {
+        overlay::forcer(self.voulu());
+    }
+
+    /// Scène qui affiche ou masque le HUD ; `None` : finie, le choix de l'utilisateur revient.
+    pub fn scene(&mut self, v: Option<bool>) {
+        if self.scene != v {
+            self.scene = v;
+            self.poser();
+        }
+    }
+
+    /// Rappel du soir pendant un jeu : visible même si le HUD est masqué.
+    pub fn rappel(&mut self, oui: bool) {
+        self.rappel = oui;
+        self.poser();
+    }
+
+    /// `--hud afficher|masquer` : jusqu'à la fermeture de Control.
+    pub fn commande(&mut self, affiche: bool) {
+        self.commande = Some(affiche);
+        self.scene = None;
+        self.poser();
+    }
+
+    /// Mode choisi dans l'onglet : enregistré.
+    fn choisir(&mut self, m: Mode) {
+        self.r.mode = m;
+        (self.scene, self.commande) = (None, None);
+        self.sale = true;
+        self.poser();
     }
 
     pub fn affiche(&self) -> bool {
@@ -62,10 +100,10 @@ impl Module {
     }
 
     pub fn resume(&self) -> String {
-        let base = match overlay::mode() {
-            2 => return tr!("HUD masqué").to_string(),
-            1 => tr!("HUD affiché"),
-            _ => tr!("HUD automatique"),
+        let base = match self.voulu() {
+            Some(false) => return tr!("HUD masqué").to_string(),
+            Some(true) => tr!("HUD affiché"),
+            None => tr!("HUD automatique"),
         };
         match overlay::images_par_seconde() {
             0 => base.to_string(),
@@ -85,11 +123,9 @@ impl Module {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors) {
         ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-        let mut mode = overlay::mode() as usize;
-        let avant = mode;
-        socle::ui::segmented(ui, pal, &mut mode, &[(None, tr!("Automatique")), (None, tr!("Affiché")), (None, tr!("Masqué"))]);
-        if mode != avant {
-            self.forcer(match mode { 1 => Some(true), 2 => Some(false), _ => None });
+        let mut mode = Mode::TOUS.iter().position(|m| *m == self.r.mode).unwrap_or(0);
+        if socle::ui::segmented(ui, pal, &mut mode, &[(None, tr!("Automatique")), (None, tr!("Affiché")), (None, tr!("Masqué"))]) {
+            self.choisir(Mode::TOUS[mode]);
         }
         ui.add_space(4.0);
 
@@ -196,6 +232,30 @@ mod tests {
     #[test]
     fn listes_normalisees() {
         assert_eq!(lignes(" Opera.exe \n\n CODE.EXE\n"), ["opera.exe", "code.exe"]);
+    }
+
+    /// « Masqué » tient après une scène, un rappel du soir et un redémarrage.
+    #[test]
+    fn mode_choisi_garde() {
+        let mut m = Module::new(true);
+        m.choisir(Mode::Masque);
+        assert_eq!(m.voulu(), Some(false));
+        m.scene(Some(true));
+        m.rappel(true);
+        assert_eq!(m.voulu(), Some(true));
+        m.rappel(false);
+        m.scene(None);
+        assert_eq!((m.voulu(), m.resume().as_str()), (Some(false), tr!("HUD masqué")));
+        let j = serde_json::to_string(&m.r).unwrap();
+        assert_eq!(serde_json::from_str::<reglages::Reglages>(&j).unwrap().mode, Mode::Masque);
+        // réglages d'avant : automatique
+        assert_eq!(serde_json::from_str::<reglages::Reglages>("{}").unwrap().mode, Mode::Auto);
+        // ligne de commande : pour la session, jamais enregistrée
+        m.choisir(Mode::Auto);
+        m.commande(false);
+        assert_eq!((m.voulu(), m.r.mode), (Some(false), Mode::Auto));
+        m.choisir(Mode::Auto);
+        assert_eq!(m.voulu(), None);
     }
 
     #[test]
