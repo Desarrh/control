@@ -10,7 +10,7 @@ use crate::app::{App, Onglet};
 use crate::{batteries, ecran, son};
 use socle::tr;
 
-pub const AIDE: &str = "Control.exe --scene <jeu|film|dodo|travail|ia>   (deuxième appel : fin de la scène)
+pub const AIDE: &str = "Control.exe --scene <jeu|film|dodo|travail|ia|nu>   (deuxième appel : fin de la scène)
 Control.exe --urgence                     (tout remettre à la normale)
 Control.exe --quitter                     (fermer Control, tout revient à la normale)
 Control.exe --rituel                      (rituel du soir : scène Dodo)

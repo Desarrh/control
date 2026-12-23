@@ -70,6 +70,8 @@ pub fn defaut() -> Vec<Scene> {
         dodo(),
         Scene { id: "travail".into(), nom: "Travail".into(), ecran: Action::Couper, ..Default::default() },
         Scene { id: "ia".into(), nom: "IA".into(), ecran_eteint: true, led: "off".into(), energie: "max".into(), anti_veille: true, medias: true, hud_masque: true, priorites: true, ..Default::default() },
+        // applis et bureau fermés : voir `nu.rs`
+        Scene { id: "nu".into(), nom: "Windows nu".into(), energie: "max".into(), anti_veille: true, hud_masque: true, ..Default::default() },
     ]
 }
 
@@ -175,6 +177,7 @@ impl Module {
             "sleep" | "bedtime" => "dodo",
             "work" => "travail",
             "ai" => "ia",
+            "bare" => "nu",
             "bedtime-ritual" | "rituel" => "dodo",
             q => q,
         };
@@ -218,7 +221,7 @@ impl Module {
     }
 
     /// Édition des scènes.
-    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &Choix) -> Option<Demande> {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &Choix, mut nu: impl FnMut(&mut egui::Ui)) -> Option<Demande> {
         let mut sale = false;
         let mut demande = None;
         // capture de test : une scène dépliée (`CENTRE_SCENE=<id>`)
@@ -268,6 +271,9 @@ impl Module {
                     s.raccourci = touche[0].raccourci.map(|r| r.texte()).unwrap_or_default();
                     demande = Some(Demande::Raccourci(i));
                     sale = true;
+                }
+                if s.id == "nu" {
+                    nu(ui);
                 }
                 ui.horizontal_wrapped(|ui| {
                     sale |= ui.checkbox(&mut s.notifications, tr!("Notifications coupées")).changed();
@@ -477,7 +483,7 @@ mod tests {
         r.scenes[2] = Scene { id: "dodo".into(), nom: "Dodo".into(), ecran: Action::Niveau("Nuit".into()), minuterie: 60, ..Default::default() };
         r.scenes[0].hud = false; // réglage de l'utilisateur : gardé
         completer(&mut r);
-        assert_eq!(r.scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["jeu", "film", "dodo", "travail", "ia"]);
+        assert_eq!(r.scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["jeu", "film", "dodo", "travail", "ia", "nu"]);
         assert_eq!(r.scenes[2], dodo());
         assert!(!r.scenes[0].hud);
     }
@@ -494,6 +500,6 @@ mod tests {
         let mut r: Reglages = serde_json::from_str(j).unwrap();
         completer(&mut r);
         assert_eq!((r.scenes[0].sortie.as_str(), r.scenes[0].minuterie, r.scenes[1].nom.as_str(), r.scenes[1].raccourci.as_str(), r.jeu_auto), ("Casque", 12, "Ciné", "", false));
-        assert_eq!(r.scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["jeu", "film", "dodo", "travail", "ia"]);
+        assert_eq!(r.scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["jeu", "film", "dodo", "travail", "ia", "nu"]);
     }
 }

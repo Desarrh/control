@@ -99,6 +99,11 @@ pub fn id_scene(i: usize) -> egui::Id {
     egui::Id::unique(("centre.raccourci-scene", i))
 }
 
+/// Le même, pour « Rétablir » (scène Windows nu).
+pub fn id_nu() -> egui::Id {
+    egui::Id::unique("centre.raccourci-nu")
+}
+
 /// Une ligne de l'éditeur sans valeur par défaut (raccourci d'une scène).
 pub fn entree(id: &str, nom: &str, t: &str) -> Entree {
     Entree::depuis_texte(id, nom, None, t)

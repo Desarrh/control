@@ -41,16 +41,18 @@ Control replaces three earlier apps and keeps their commands working:
 
 **Your look** (v0.8.0): font, text size up to 130 %, compact or airy density, corners, a Night profile that can follow Control's screen level, and themes shared across your apps (Settings → Appearance, Ctrl+K). Control publishes its screen level (`jour` / `soir` / `nuit`) in `%LOCALAPPDATA%\Control\niveau-ecran.txt` for the other apps.
 
-**Scenes** apply several settings at once (Gaming, Movie, Bedtime ritual, Work, AI); pressing again ends the scene and puts everything back. **Per-game profiles** gather everything that changes while a game is in front: screen, volumes, resolution, power plan, HUD, LEDs.
+**Scenes** apply several settings at once (Gaming, Movie, Bedtime ritual, Work, AI, Bare Windows); pressing again ends the scene and puts everything back. **Per-game profiles** gather everything that changes while a game is in front: screen, volumes, resolution, power plan, HUD, LEDs.
+
+**Bare Windows** frees as much memory as possible: it closes the apps you ticked, then the desktop and taskbar. You see the list and the memory to gain first. A small window stays, with the time, your open windows and **Restore**, which brings everything back. Apps are asked to close, and one that still shows a window ("Save?") is never forced. Terminals and long-running work (AI agents, compilers, Blender, Godot), along with the apps running them, are left alone. If Control stops while the desktop is closed, it comes back by itself and offers to restore. Nothing is changed in Windows: a restart brings everything back too.
 
 ## Shortcuts (all configurable)
 
-`Ctrl+Alt+C` open/close · `Ctrl+Alt+End` next screen level · `Ctrl+Alt+↑/↓` brighter/dimmer · `Ctrl+Alt+S` next audio output · `Ctrl+Alt+H` HUD · `Ctrl+Alt+M` mic · `Ctrl+Alt+G` game mode · `Ctrl+Alt+L` LEDs on/off · `Ctrl+Alt+I` AI mode · `Ctrl+Alt+PgUp/PgDn` louder/quieter for the app in front, `Ctrl+Alt+Home` mutes it · `Ctrl+Alt+Pause` **panic: everything back to normal** · scroll on the tray icon: master volume · `Ctrl+K` command palette · `F1` help.
+`Ctrl+Alt+C` open/close · `Ctrl+Alt+End` next screen level · `Ctrl+Alt+↑/↓` brighter/dimmer · `Ctrl+Alt+S` next audio output · `Ctrl+Alt+H` HUD · `Ctrl+Alt+M` mic · `Ctrl+Alt+G` game mode · `Ctrl+Alt+L` LEDs on/off · `Ctrl+Alt+I` AI mode · `Ctrl+Alt+B` restore the desktop (during Bare Windows) · `Ctrl+Alt+PgUp/PgDn` louder/quieter for the app in front, `Ctrl+Alt+Home` mutes it · `Ctrl+Alt+Pause` **panic: everything back to normal** · scroll on the tray icon: master volume · `Ctrl+K` command palette · `F1` help.
 
 ## Command line
 
 ```
-Control.exe --scene <jeu|film|dodo|travail|ia>
+Control.exe --scene <jeu|film|dodo|travail|ia|nu>
 Control.exe --urgence
 Control.exe --quitter
 Control.exe --rituel

@@ -117,7 +117,7 @@ fn passe_cachee_rearme_les_demandes_d_image() {
 #[test]
 #[ignore = "écrit des images"]
 fn captures_sans_fenetre() {
-    use crate::app::{App, HAUTEUR, LARGEUR, MINI, Onglet};
+    use crate::app::{App, HAUTEUR, LARGEUR, Onglet};
     use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
     let sortie = std::path::PathBuf::from(std::env::var_os("CENTRE_CAPTURES").expect("CENTRE_CAPTURES : dossier"));
     let d = dossier("captures");
@@ -137,7 +137,7 @@ fn captures_sans_fenetre() {
             a.visible = true;
             let mini = nom == "mini";
             let z = crate::dessin::ZOOM * if petite { 0.66 } else { 1.0 };
-            let pts = if mini { egui::vec2(MINI, a.mini_hauteur()) } else { egui::vec2(LARGEUR, HAUTEUR) / crate::dessin::ZOOM };
+            let pts = if mini { a.mini_taille() } else { egui::vec2(LARGEUR, HAUTEUR) / crate::dessin::ZOOM };
             let (w, h) = ((pts.x * z) as usize, (pts.y * z) as usize);
             ctx.set_zoom_factor(z);
             let mut r = EguiSoftwareRender::new(ColorFieldOrder::Bgra);

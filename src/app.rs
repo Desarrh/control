@@ -3,7 +3,7 @@
 //! Le dessin collecte des actions, appliquées ensuite (convention des apps).
 
 use crate::raccourcis::{self, Act};
-use crate::{affichage, avis, batteries, dessin, ecran, energie, hud, jeux, led, micro, presence, rappel, scenes, son, tray};
+use crate::{affichage, avis, batteries, dessin, ecran, energie, hud, jeux, led, micro, nu, presence, rappel, scenes, son, tray};
 use egui::{Align2, Color32, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use socle::icons::{self, Icon, Look};
@@ -117,6 +117,8 @@ impl Reglages {
 /// Ce que l'app demande à la boucle de fenêtre.
 #[derive(Default)]
 pub struct Out {
+    /// la petite fenêtre suit la souris
+    pub deplacer: bool,
     pub hide: bool,
     pub quit: bool,
     /// mini-panneau : ouvrir le grand
@@ -161,7 +163,7 @@ pub struct App {
     aide: bool,
     /// recherche, installation et affichage des mises à jour (le même dans toutes les applis)
     maj: MiseAJour,
-    /// tenu tant que Control a changé le mode d'affichage : Copper reporte sa mise à jour, la
+    /// tenu tant que Control a changé le mode d'affichage ou fermé le bureau : Copper reporte sa mise à jour, la
     /// résolution ne change pas en pleine partie
     occupe: Option<socle::copper::Occupe>,
     /// échec de mise à jour déjà vu, ou annoncé près de l'horloge
@@ -182,8 +184,11 @@ pub struct App {
     verifie: Option<std::time::Instant>,
     a_retablir: Option<serde_json::Value>,
     pub presence: presence::Module,
+    pub nu: nu::Module,
     /// prochaine vérification de la présence (au plus toutes les 15 s)
     presence_suivante: std::time::Instant,
+    /// raccourci « Rétablir » pris en ce moment
+    touche_nu: Option<String>,
     /// micro coupé par l'absence (à rallumer au retour)
     micro_absent: bool,
     /// fin d'un calcul d'IA, redite au retour de l'utilisateur
@@ -288,7 +293,9 @@ impl App {
             verifie: None,
             a_retablir: None,
             presence: presence::Module::new(test),
+            nu: nu::Module::new(test),
             presence_suivante: std::time::Instant::now(),
+            touche_nu: None,
             micro_absent: false,
             calcul_fini: None,
             rappel_hud: None,
@@ -334,12 +341,25 @@ impl App {
         self.hud.set_fiches(d.hud_jeux, d.hud_exclus);
     }
 
+    /// Copper doit attendre pour mettre Control à jour.
+    #[cfg(test)]
+    pub fn occupe(&self) -> bool {
+        self.occupe.is_some()
+    }
+
     pub fn enregistrer_raccourcis(&mut self) {
         // (les scènes à la suite, dans leur ordre)
         let scenes = self.scenes.r.scenes.iter().map(|s| (&s.raccourci, false));
-        let liste: Vec<tray::Touche> = self.r.raccourcis.iter().map(|(a, t)| (t, a.repete())).chain(scenes).map(|(t, rep)| raccourcis::parse(t).map_or((0, 0, false), |(m, vk)| (m, vk, rep))).collect();
+        let mut liste: Vec<tray::Touche> = self.r.raccourcis.iter().map(|(a, t)| (t, a.repete())).chain(scenes).map(|(t, rep)| raccourcis::parse(t).map_or((0, 0, false), |(m, vk)| (m, vk, rep))).collect();
         let urgence = self.r.raccourcis.iter().position(|(a, _)| *a == Act::Urgence);
-        tray::set_raccourcis(liste, urgence);
+        // « Rétablir », en dernier, seulement tant que le bureau est fermé
+        let retablir = self.nu.raccourci().and_then(raccourcis::parse).map(|(m, vk)| {
+            liste.push((m, vk, false));
+            liste.len() - 1
+        });
+        self.nu.refuse = false;
+        self.nu.secours = self.touche(Act::Urgence);
+        tray::set_raccourcis(liste, urgence, retablir);
     }
 
     /// Action d'un raccourci global. Renvoie le texte du toast.
@@ -370,12 +390,21 @@ impl App {
         })
     }
 
-    pub fn raccourci_refuse(&self, i: usize) -> String {
+    pub fn raccourci_refuse(&mut self, i: usize) -> String {
+        // « Rétablir » pris ailleurs : la fenêtre montre « Urgence », qui rétablit aussi
+        self.nu.refuse |= i >= self.r.raccourcis.len() + self.scenes.r.scenes.len();
+        if self.r.raccourcis.get(i).is_some_and(|(a, _)| *a == Act::Urgence) {
+            self.nu.secours.clear();
+        }
+        self.nu.redessiner = true;
         let (t, a) = match self.r.raccourcis.get(i) {
             Some((a, t)) => (t.clone(), a.nom().to_string()),
             None => {
                 let s = i - self.r.raccourcis.len();
-                (self.scenes.r.scenes.get(s).map(|s| s.raccourci.clone()).unwrap_or_default(), self.scenes.nom(s).to_string())
+                match self.scenes.r.scenes.get(s) {
+                    Some(x) => (x.raccourci.clone(), self.scenes.nom(s).to_string()),
+                    None => (self.nu.r.raccourci.clone(), tr!("Rétablir").to_string()),
+                }
             }
         };
         tr!("{k} déjà pris ({a})", k = socle::i18n::keys(&t), a = a)
@@ -388,6 +417,10 @@ impl App {
             scenes::Demande::Supprimer(i) => {
                 if self.scenes.active == Some(i) {
                     self.basculer_scene(i);
+                }
+                // (« Windows nu » revient à part : ses réglages, eux, partent tout de suite)
+                if self.scenes.active == Some(i) {
+                    self.poser_scene(i);
                 }
                 self.scenes.supprimer(i);
                 self.enregistrer_raccourcis();
@@ -423,11 +456,12 @@ impl App {
         avis::ok(tr!("Scène {s} : état actuel pris", s = self.scenes.nom(i)));
     }
 
-    /// Tout à la normale : écran, résolution, alimentation, micro, scène, LED.
+    /// Tout à la normale : bureau, écran, résolution, alimentation, micro, scène, LED.
     pub fn urgence(&mut self) -> String {
         crate::journal::cause(tr!("urgence"));
+        self.nu.moteur.retablir_a_part();
         if let Some(i) = self.scenes.active {
-            self.basculer_scene(i);
+            self.poser_scene(i);
         }
         self.ecran.urgence();
         self.affichage.retablir();
@@ -439,6 +473,67 @@ impl App {
 
     /// Active la scène `i`, ou la désactive si c'est déjà elle. Texte du toast.
     pub fn basculer_scene(&mut self, i: usize) -> String {
+        let nu = self.scenes.trouver("nu");
+        if nu != Some(i) {
+            let t = self.poser_scene(i);
+            // une autre scène finit pendant « Windows nu » : ses réglages à elle reviennent
+            if let Some(n) = nu.filter(|_| self.scenes.active.is_none() && self.nu.posee) {
+                self.poser_scene(n);
+            }
+            return t;
+        }
+        // « Windows nu » ne ferme jamais rien sans son aperçu
+        if self.nu.actif() {
+            self.nu.moteur.retablir_a_part();
+        } else if self.nu.apercu.is_some() {
+            self.nu.fermer_apercu();
+        } else {
+            self.nu.ouvrir_apercu();
+        }
+        String::new()
+    }
+
+    /// Ce que la petite fenêtre de « Windows nu » demande.
+    fn geste_nu(&mut self, g: nu::Geste) {
+        crate::journal::cause(tr!("Windows nu"));
+        match g {
+            nu::Geste::Lancer => {
+                self.flush();
+                self.nu.lancer();
+            }
+            nu::Geste::Annuler => self.nu.fermer_apercu(),
+            nu::Geste::Retablir => self.nu.moteur.retablir_a_part(),
+            nu::Geste::Rester => self.nu.moteur.rester(),
+            nu::Geste::Control => self.out.grand = true,
+            nu::Geste::Deplacer => self.out.deplacer = true,
+        }
+        self.tick_nu();
+    }
+
+    /// Suit « Windows nu » : ses réglages (énergie, anti-veille, HUD) et son raccourci sont là tant
+    /// que le bureau est fermé, quoi que fassent les autres scènes.
+    fn tick_nu(&mut self) -> Option<Duration> {
+        let t = self.nu.tick(self.visible);
+        let actif = self.nu.regle();
+        if actif != self.nu.posee {
+            self.nu.posee = actif;
+            let i = self.scenes.trouver("nu");
+            // (une autre scène a pu prendre la place : elle reste)
+            if let Some(i) = i.filter(|i| if actif { self.scenes.active != Some(*i) } else { self.scenes.active == Some(*i) }) {
+                self.poser_scene(i);
+            }
+        }
+        if self.nu.raccourci().map(String::from) != self.touche_nu {
+            self.touche_nu = self.nu.raccourci().map(String::from);
+            if !crate::stockage::essai() && !self.suspendus {
+                self.enregistrer_raccourcis();
+            }
+            self.maj_tray();
+        }
+        t
+    }
+
+    fn poser_scene(&mut self, i: usize) -> String {
         let fin = self.scenes.active.take();
         let suite = self.scenes.r.scenes.get(i).filter(|_| fin != Some(i)).cloned();
         // ce que les deux scènes demandent ne repasse pas par l'état normal : l'état d'avant la
@@ -878,7 +973,7 @@ impl App {
     }
 
     pub fn tick(&mut self, ctx: &egui::Context) -> Option<Duration> {
-        let p = self.tick_presence();
+        let p = [self.tick_presence(), self.tick_nu()].into_iter().flatten().min();
         self.tick_dodo(ecran::panneau::horloge().epoch_min);
         if !self.presence.en_soiree() {
             self.ecran.oublier_rappels();
@@ -960,6 +1055,7 @@ impl App {
         self.led.flush();
         self.batteries.flush();
         self.presence.flush();
+        self.nu.flush();
         if std::mem::take(&mut self.sale) {
             let _ = crate::stockage::sauver("centre", &self.r);
         }
@@ -996,6 +1092,11 @@ impl App {
 
     fn fermer(&mut self, windows_s_arrete: bool) {
         self.flush();
+        // le bureau revient avec Control ; si Windows s'arrête, il reviendra tout seul (l'état reste
+        // noté, au cas où l'arrêt serait annulé)
+        if self.nu.moteur.actif() && !windows_s_arrete {
+            self.nu.moteur.retablir();
+        }
         // un jeu encore lancé ne garde ni le HDR ni la sortie de sa fiche
         let jeu = !std::mem::take(&mut self.jeux.en_cours).is_empty();
         if self.scenes.active.take().is_some() || jeu {
@@ -1257,7 +1358,7 @@ impl App {
         }
         if std::mem::take(&mut self.fin_saisie) {
             let n = self.scenes.r.scenes.len();
-            ctx.data_mut(|d| std::iter::once(raccourcis::id_editeur()).chain((0..n).map(raccourcis::id_scene)).for_each(|i| d.remove::<usize>(i)));
+            ctx.data_mut(|d| [raccourcis::id_editeur(), raccourcis::id_nu()].into_iter().chain((0..n).map(raccourcis::id_scene)).for_each(|i| d.remove::<usize>(i)));
         }
         let saisie = self.saisie(&ctx);
         // pendant la saisie d'un raccourci, ses touches vont à l'éditeur seulement
@@ -1340,7 +1441,7 @@ impl App {
             self.suspendus = saisie;
             if !crate::stockage::essai() {
                 if saisie {
-                    tray::set_raccourcis(Vec::new(), None);
+                    tray::set_raccourcis(Vec::new(), None, None);
                 } else {
                     self.enregistrer_raccourcis();
                 }
@@ -1351,10 +1452,15 @@ impl App {
     /// Un raccourci est en train d'être tapé (liste des réglages, ou celui d'une scène).
     fn saisie(&self, ctx: &egui::Context) -> bool {
         let n = self.scenes.r.scenes.len();
-        ctx.data(|d| std::iter::once(raccourcis::id_editeur()).chain((0..n).map(raccourcis::id_scene)).any(|i| d.get_temp::<usize>(i).is_some()))
+        ctx.data(|d| [raccourcis::id_editeur(), raccourcis::id_nu()].into_iter().chain((0..n).map(raccourcis::id_scene)).any(|i| d.get_temp::<usize>(i).is_some()))
     }
 
-    pub fn mini_hauteur(&self) -> f32 {
+    /// Taille du mini-panneau, ou de la fenêtre de « Windows nu » qui prend sa place.
+    pub fn mini_taille(&self) -> egui::Vec2 {
+        if self.nu.montree() { self.nu.taille() } else { vec2(MINI, self.mini_hauteur()) }
+    }
+
+    fn mini_hauteur(&self) -> f32 {
         let n = self.son.sorties.len().min(MINI_SORTIES) as f32;
         16.0 + 2.0 * 44.0 + 10.0 + n * 42.0 + if n > 0.0 { 10.0 } else { 0.0 } + 46.0 + 10.0 + 36.0 + 12.0
     }
@@ -1369,9 +1475,18 @@ impl App {
         for (g, t) in avis::prendre() {
             if g == avis::Genre::Erreur { self.toasts.error(t) } else { self.toasts.info(t) }
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.out.hide = true;
+        let echap = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if self.nu.montree() {
+            if echap && self.nu.apercu.is_some() {
+                self.nu.fermer_apercu();
+            }
+            if let Some(g) = self.nu.ui(ui, &p) {
+                self.geste_nu(g);
+            }
+            self.toasts.ui(ui, &p);
+            return;
         }
+        self.out.hide = echap;
         crate::journal::cause(tr!("mini-panneau"));
         let z = ui.max_rect().shrink2(vec2(16.0, 12.0));
         let mut y = z.top() + 4.0;
@@ -1606,8 +1721,9 @@ impl App {
             }
             _ => self.echec_dit = false,
         }
-        if self.affichage.change() != self.occupe.is_some() {
-            self.occupe = self.affichage.change().then(socle::copper::Occupe::nouveau);
+        let occupe = self.affichage.change() || self.nu.actif();
+        if occupe != self.occupe.is_some() {
+            self.occupe = occupe.then(socle::copper::Occupe::nouveau);
         }
     }
 
@@ -1678,7 +1794,8 @@ impl App {
                     socle::ui::section_header(ui, pal, tr!("SCÈNES"));
                     self.ecran.demander_entrees();
                     let c = scenes::Choix { entrees: self.ecran.entrees(), apps: self.son.apps(), hdr: self.ecran.hdr_possible(), niveaux: niveaux.clone(), sorties: sorties.clone(), plans: plans.clone() };
-                    if let Some(d) = self.scenes.ui(ui, pal, &c) {
+                    let nu = &mut self.nu;
+                    if let Some(d) = self.scenes.ui(ui, pal, &c, |ui| nu.ui_reglages(ui, pal)) {
                         self.demande_scene(d);
                     }
                 });
@@ -2048,6 +2165,7 @@ fn icone_scene(id: &str) -> Icon {
         "dodo" => Icon::Moon,
         "travail" => Icon::Code,
         "ia" => Icon::Bolt,
+        "nu" => Icon::Memory,
         _ => Icon::Star,
     }
 }
@@ -2223,7 +2341,7 @@ fn date_locale() -> String {
 }
 
 /// Heure locale : heures, minutes, secondes, millisecondes.
-fn heure_locale() -> (u16, u16, u16, u16) {
+pub fn heure_locale() -> (u16, u16, u16, u16) {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     let mut t = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut t) };
@@ -2640,7 +2758,7 @@ mod tests {
         a.ecran.r.fondu_ms = 0;
         a.ecran.choisir(ecran::model::Etat::JOUR);
         let ctx = egui::Context::default();
-        let h = a.mini_hauteur();
+        let h = a.mini_taille().y;
         let image = |a: &mut App, ev: Vec<egui::Event>| {
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(MINI, h))), events: ev, focused: true, ..Default::default() };
             ctx.run_ui(raw, |ui| a.mini(ui)).textures_delta.clear();

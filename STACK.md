@@ -40,6 +40,7 @@ Release : `Centre.exe` en asset direct et `centre-<version>-windows-x64.zip` (Ce
 | `src/cli.rs` | Commandes du Centre et des anciennes applis (`--de penombre`, `--de mixeur`, `--de hud`) |
 | `src/raccourcis.rs` | Actions globales et analyse « Ctrl+Alt+S » (noms français et anglais, flèches, Fin, Pause, boutons de souris) |
 | `src/scenes.rs` | Scènes (données, édition), coupure des notifications (WNF), appel à Vigie |
+| `src/nu.rs`, `src/nu/` | Scène **Windows nu** : moteur (fermeture, retour, état sur disque, veilleur), `win.rs` (vrai Windows), `panneau.rs` (petite fenêtre), `essais.rs` |
 | `src/jeux.rs` | Fiches par jeu : source unique, dont on déduit les profils de l'écran et du son et les listes du HUD ; résolution et alimentation par jeu |
 | `src/stockage.rs` | `%APPDATA%\Centre\<module>.json` (`CENTRE_DIR` pour les essais), reprise des réglages des anciennes applis |
 | `src/journal.rs` | `journal.log` : chaque changement de l'écran ou des LED avec sa cause (v0.7.0) |
@@ -136,6 +137,21 @@ Mesures (release, mode test invisible, 10/12/2026) :
 ### Exe à livrer (v0.18.1)
 
 Sans le nom d'utilisateur Windows, que Rust laisse sinon dans l'exe : `RUSTFLAGS="--remap-path-prefix=%USERPROFILE%\.cargo=cargo --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=<dossier des applis>=copper"`, puis `cargo build --release --locked` sans `.cargo\config.toml`. À vérifier avant de publier : le nom ne doit plus apparaître dans l'exe.
+
+### Windows nu (branche `windows-nu`)
+
+Scène `nu` : ferme une liste d'applis, puis le bureau (`PostMessage` 0x5B4 à `Shell_TrayWnd`, la sortie propre de l'Explorateur ; Windows ne le relance pas). Un deuxième appel rétablit. Jamais de fermeture sans l'aperçu, même par `--scene nu`.
+
+- **Retour** (`Moteur::retablir`) : trois essais de 5 s si la barre ne revient pas, puis « Réessayer », l'état restant sur le disque. Explorer attend que l'ancien rende `ExplorerIsShellMutex` (sinon il n'ouvrirait qu'un dossier). Control administrateur ou enfermé dans un paquet : lancé en enfant de `sihost` (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`), donc avec des droits ordinaires.
+- **État** `nu-etat.json` : écrit et relu avant la première fermeture ; s'il ne peut pas l'être, rien n'est fermé. Effacé au retour. D'avant le démarrage de Windows : ignoré.
+- **Accès** : Ctrl+Alt+B, enregistré dès l'aperçu et rendu au retour, et Ctrl+Alt+Pause : tous deux agissent sur le fil de l'icône, sans l'interface. Petite fenêtre au-dessus des autres (à la place du mini-panneau), effacée devant un plein écran seulement.
+- **Arrêt imprévu** : `Control.exe --veilleur <pid>` dort jusqu'à la fin de Control, le relance (`--demarrage`), qui propose « Rétablir » ou « Rester » ; au troisième arrêt sans réponse, il rouvre le bureau lui-même. Quitter Control rétablit d'abord. Copper attend (`Occupe`).
+- **Première fois** : sans réponse en 30 s, tout revient (`Reglages::confirme` dès qu'un retour a réussi).
+- **Fermeture** : `WM_CLOSE`, 6 s (15 s si la fenêtre s'est fermée mais que le programme tourne : il enregistre peut-être), puis arrêt de ceux qui n'ont **plus aucune fenêtre**. Une fenêtre encore ouverte n'est jamais forcée. Copie de fichiers en cours : bureau gardé.
+- **Jamais fermés** : `TRAVAIL` (et tout programme qui en a lancé un, terminal d'éditeur compris) et `GARDES`, dans `nu.rs` ; tout ce qui est sous le dossier de Windows.
+- **Réglages** `nu.json` : `fermer` (`début*`, `?` = jamais de force), `garder`, `relancer`, `applis` (boutons), `raccourci`, `absent` / `present` (commandes de « Je m'en vais », sans elles pas de case). Un `nu.json` à côté de l'exe sert de départ s'il n'y en a pas encore.
+- **Essais** : `Faux` pour la logique. Vrais processus factices, hors du bureau seulement (refusent de démarrer sur `WinSta0`) : `fond.exe <essais>.exe programmes_factices --ignored`. Un essai ne peut pas viser l'Explorateur (`Win::pour`, `Win::reel`). Vrai `Control.exe` en mode test avec un faux bureau : `CENTRE_NU_BARRE`, `CENTRE_NU_BUREAU`, `CENTRE_NU_SEULEMENT`. Images : `CENTRE_CAPTURES=<dossier>`, `images_sans_fenetre`.
+- **Pas vérifié** : le vrai bureau, jamais fermé ni relancé par un essai.
 
 ### Scènes à soi, son sur son fil (v0.19.0)
 

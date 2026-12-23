@@ -17,6 +17,7 @@ mod jeux;
 mod journal;
 mod led;
 mod micro;
+mod nu;
 mod presence;
 mod raccourcis;
 mod rappel;
@@ -38,7 +39,7 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window, WindowId};
 
 /// Tables de traduction (le français est la langue source). Une par module, réunies.
-pub const LANGUES: [(&str, &str); 8] = [
+pub const LANGUES: [(&str, &str); 9] = [
     ("en", include_str!("../lang/en.txt")),
     ("en", include_str!("../lang/en-micro.txt")),
     ("en", include_str!("../lang/en-affichage.txt")),
@@ -47,6 +48,7 @@ pub const LANGUES: [(&str, &str); 8] = [
     ("en", include_str!("../lang/en-led.txt")),
     ("en", include_str!("../lang/en-presence.txt")),
     ("en", include_str!("../lang/en-batteries.txt")),
+    ("en", include_str!("../lang/en-nu.txt")),
 ];
 
 /// Icône du micro (absente du socle) : capsule, arc et pied. `barre` : micro coupé.
@@ -97,6 +99,13 @@ struct Runner {
     start_hidden: bool,
     /// la fenêtre est le mini-panneau près de l'horloge (remise au grand format dès qu'elle se ferme)
     mini: bool,
+    /// c'est la fenêtre de « Windows nu » : au-dessus des autres, et le focus peut partir
+    nu: bool,
+    /// sa taille, et son coin en bas à droite une fois déplacée à la souris
+    nu_taille: egui::Vec2,
+    nu_coin: Option<(i32, i32)>,
+    nu_deplacee: bool,
+    nu_dessus: bool,
     /// relancé par une mise à jour : le panneau ne s'ouvre pas par-dessus un jeu
     apres_maj: bool,
     /// fermée par perte du focus (le clic sur l'icône qui suit ne doit pas la rouvrir)
@@ -137,6 +146,26 @@ fn arrondir(hwnd: isize, oui: bool) {
     let v = if oui { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
     // SAFETY : entier de 4 octets, comme annoncé ; refusé sans effet avant Windows 11
     unsafe { DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, (&raw const v).cast(), 4) };
+}
+
+/// Montre la fenêtre sans lui donner le focus, au-dessus des autres.
+fn poser_dessus(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY : notre fenêtre ; une poignée nulle est refusée sans effet
+    unsafe {
+        ShowWindow(hwnd as _, SW_SHOWNOACTIVATE);
+        SetWindowPos(hwnd as _, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// L'inverse (winit ne sait pas que `poser_dessus` l'a montrée).
+fn retirer(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY : notre fenêtre ; une poignée nulle est refusée sans effet
+    unsafe {
+        SetWindowPos(hwnd as _, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(hwnd as _, SW_HIDE);
+    }
 }
 
 fn hwnd_of(w: &Window) -> isize {
@@ -255,6 +284,11 @@ impl Runner {
             self.hide();
             self.show(false);
         }
+        if out.deplacer
+            && let Some(g) = &self.gfx {
+                self.nu_deplacee = true;
+                let _ = g.window.drag_window();
+            }
     }
 
     /// Centré dans la zone de travail du moniteur principal, sans dépasser ; le mini-panneau, en
@@ -262,17 +296,21 @@ impl Runner {
     fn placer(&self) {
         let Some(g) = &self.gfx else { return };
         let k = g.window.scale_factor();
-        let (l, t, r, b) = tray::zone_travail();
+        let (l, t_haut, r, b) = tray::zone_travail();
         if let (true, Some(a)) = (self.mini, &self.app) {
             // au-dessus de l'horloge
             self.ctx.set_zoom_factor(dessin::ZOOM);
-            let (w, h) = ((app::MINI * dessin::ZOOM) as f64, (a.mini_hauteur() * dessin::ZOOM) as f64);
+            let t = a.mini_taille() * dessin::ZOOM;
+            // (écran bas : la fenêtre s'arrête en haut, ses listes défilent)
+            let (w, h) = (t.x as f64, t.y as f64);
             let _ = g.window.request_inner_size(LogicalSize::new(w, h));
             let m = (12.0 * k) as i32;
-            g.window.set_outer_position(PhysicalPosition::new(r - (w * k) as i32 - m, b - (h * k) as i32 - m));
+            let (cx, cy) = self.nu_coin.filter(|_| self.nu).unwrap_or((r - m, b - m));
+            g.window.set_outer_position(PhysicalPosition::new((cx - (w * k) as i32).max(l), (cy - (h * k) as i32).max(t_haut)));
             return;
         }
         let w = (app::LARGEUR as f64).min((r - l) as f64 / k - 40.0);
+        let t = t_haut;
         let h = (app::HAUTEUR as f64).min((b - t) as f64 / k - 40.0);
         // captures de test : petite fenêtre (`CENTRE_TAILLE=1024x640`)
         let taille = || std::env::var("CENTRE_TAILLE").ok().filter(|_| stockage::essai()).and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))));
@@ -302,6 +340,14 @@ impl Runner {
         if let Some(g) = &self.gfx
             && !socle::testmode::enabled() {
                 g.window.set_visible(false);
+                if self.nu {
+                    retirer(hwnd_of(&g.window));
+                }
+            }
+        self.nu_dessus = false;
+        if std::mem::take(&mut self.nu)
+            && let Some(a) = self.app.as_mut() {
+                a.nu.fermer_apercu();
             }
         if let Some(a) = self.app.as_mut() {
             a.visible = false;
@@ -318,8 +364,13 @@ impl Runner {
             self.hide();
         }
         self.mini = mini;
+        self.nu = mini && self.app.as_ref().is_some_and(|a| a.nu.montree());
         let Some(g) = &self.gfx else { return };
+        // bureau fermé : la fenêtre s'affiche seule, sans prendre la main
+        let discrete = self.nu && self.app.as_ref().is_some_and(|a| a.nu.actif());
+        self.nu_dessus = discrete;
         if let Some(a) = self.app.as_mut() {
+            self.nu_taille = a.mini_taille();
             a.visible = true;
             a.en_mini = mini;
             a.on_show();
@@ -334,7 +385,7 @@ impl Runner {
         voiler(h, true);
         arrondir(h, mini);
         if !test {
-            g.window.set_visible(true);
+            if discrete { poser_dessus(h) } else { g.window.set_visible(true) }
         }
         self.paint();
         // première ouverture : le fond d'image arrive en général en moins de 0,4 s
@@ -347,13 +398,46 @@ impl Runner {
         if test {
             println!("ouverture {} ms", debut.elapsed().as_millis());
         }
-        if let (false, Some(g)) = (test, &self.gfx) {
+        if let (false, false, Some(g)) = (test, discrete, &self.gfx) {
             g.window.focus_window();
+        }
+    }
+
+    /// Fenêtre de « Windows nu » : là tant qu'il y a quelque chose à rétablir (sauf devant un plein
+    /// écran), à la bonne taille. Le grand panneau peut passer devant ; fermé, elle revient.
+    fn suivre_nu(&mut self) {
+        let Some(a) = self.app.as_mut() else { return };
+        let (montree, taille, redessiner) = (a.nu.montree(), a.mini_taille(), std::mem::take(&mut a.nu.redessiner));
+        // l'aperçu demandé depuis le grand panneau prend sa place
+        let demandee = a.nu.apercu.is_some();
+        if montree && (!a.visible || (!self.nu && (self.mini || demandee))) {
+            self.show(true);
+        } else if self.nu && !montree {
+            self.hide();
+        } else if self.nu {
+            if taille != self.nu_taille {
+                self.nu_taille = taille;
+                self.placer();
+            }
+            // aperçu confirmé : la fenêtre passe au-dessus et rend la main
+            if let (true, false, false, Some(g)) = (self.app.as_ref().is_some_and(|a| a.nu.actif()), self.nu_dessus, socle::testmode::enabled(), &self.gfx) {
+                poser_dessus(hwnd_of(&g.window));
+                self.nu_dessus = true;
+            }
+            if redessiner {
+                self.redraw();
+            }
         }
     }
 
     /// Ouvre le panneau demandé, ou le ferme s'il est déjà là.
     fn basculer(&mut self, mini: bool) {
+        // bureau fermé : la petite fenêtre reste, elle se déplie seulement
+        if let (true, true, Some(a)) = (mini, self.nu, self.app.as_mut())
+            && a.nu.actif() {
+                a.nu.replie = false;
+                return self.redraw();
+            }
         if self.visible() && self.mini == mini {
             self.hide();
         } else if self.visible() || self.cachee_a.is_none_or(|t| t.elapsed() > Duration::from_millis(300)) {
@@ -521,10 +605,17 @@ impl ApplicationHandler<UserEvent> for Runner {
         }
         match event {
             WindowEvent::CloseRequested => self.hide(),
-            WindowEvent::Focused(false) if vis && !socle::testmode::enabled() => {
+            // (« Windows nu » : la fenêtre reste quand on va dans une autre)
+            WindowEvent::Focused(false) if vis && !self.nu && !socle::testmode::enabled() => {
                 self.focus_perdu = Some(Instant::now());
             }
             WindowEvent::Focused(true) => self.focus_perdu = None,
+            WindowEvent::Moved(_) if self.nu && self.nu_deplacee => {
+                if let Ok(p) = gfx.window.outer_position() {
+                    let t = gfx.window.outer_size();
+                    self.nu_coin = Some((p.x + t.width as i32, p.y + t.height as i32));
+                }
+            }
             // fond « Windows » : il reste à sa place sur le bureau
             WindowEvent::Moved(_) if self.app.as_ref().is_some_and(|a| a.hab.suit_le_bureau()) => gfx.window.request_redraw(),
             // (panneau fermé : voir `passe_cachee`)
@@ -617,6 +708,8 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                     tray::Event::Session(v) => a.session(v),
                     tray::Event::Rappel(n) => a.rappel(n),
+                    // (`tick` suit)
+                    tray::Event::Nu => return,
                 };
                 if let Some(a) = self.app.as_mut() {
                     a.maj_tray();
@@ -682,6 +775,7 @@ impl ApplicationHandler<UserEvent> for Runner {
                 }
             }
         }
+        self.suivre_nu();
         // première image affichée, ou démarrage caché réussi : la nouvelle version est bonne
         if !self.confirmee && self.app.as_ref().is_some_and(|a| self.frames > 0 || !a.visible) {
             self.confirmee = true;
@@ -766,6 +860,11 @@ fn main() {
     stockage::init();
     socle::crash::install(stockage::app(), env!("CARGO_PKG_VERSION"));
     let test = socle::testmode::enabled();
+    // « Windows nu » : endormi jusqu'à la fin de Control, puis rouvre ce qu'il faut
+    if let [a, pid, ..] = args.as_slice()
+        && a == "--veilleur" {
+            return pid.parse().map(nu::veilleur).unwrap_or_default();
+        }
     // relancé par une commande : attendre que la commande ait quitté (elle tenait le mutex)
     let detache = args.iter().position(|a| a == "--detache");
     if let Some(i) = detache {
@@ -858,7 +957,7 @@ fn main() {
     ctx.set_request_repaint_callback(move |info| {
         let _ = p2.send_event(UserEvent::RepaintAt(Instant::now() + info.delay));
     });
-    let mut runner = Runner { ctx, proxy, gfx: None, app: None, next_repaint: None, start_hidden, mini: false, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, confirmee: false, preparer: None, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
+    let mut runner = Runner { ctx, proxy, gfx: None, app: None, next_repaint: None, start_hidden, mini: false, nu: false, nu_taille: egui::Vec2::ZERO, nu_coin: None, nu_deplacee: false, nu_dessus: false, apres_maj, cachee_a: None, focus_perdu: None, frames: 0, confirmee: false, preparer: None, attente: 0, textures: None, args, #[cfg(feature = "capture")] seq: capture::Seq::charger("CENTRE_SEQUENCE"), #[cfg(feature = "capture")] echelle: std::env::var("CENTRE_ECHELLE").ok().and_then(|e| e.parse().ok()).unwrap_or(1.0) };
     let _ = event_loop.run_app(&mut runner);
 }
 

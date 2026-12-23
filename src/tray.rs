@@ -45,6 +45,8 @@ pub enum Event {
     Session(bool),
     /// clic sur le rappel du soir : 0 = « Encore 10 min », 1 = rituel
     Rappel(u8),
+    /// scène « Windows nu » : le moteur a avancé
+    Nu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +145,8 @@ static MENU: Mutex<Vec<Item>> = Mutex::new(Vec::new());
 static RACCOURCIS: Mutex<Vec<Touche>> = Mutex::new(Vec::new());
 /// indice du raccourci d'urgence (usize::MAX : aucun)
 static URGENCE: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// indice de « Rétablir » (Windows nu ; usize::MAX : aucun)
+static RETABLIR: AtomicUsize = AtomicUsize::new(usize::MAX);
 static ECOUTE_MOLETTE: AtomicBool = AtomicBool::new(false);
 /// touche « maintenir pour parler » (0 : aucune) et son état
 static PARLER_VK: AtomicU32 = AtomicU32::new(0);
@@ -410,8 +414,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_HOTKEY => {
             let i = wp;
-            if i == URGENCE.load(Ordering::Relaxed) {
+            // (en essai : jamais le vrai écran)
+            if i == URGENCE.load(Ordering::Relaxed) && !crate::stockage::essai() {
                 crate::ecran::ecran::urgence(); // même si l'interface est bloquée
+            }
+            if i == URGENCE.load(Ordering::Relaxed) || i == RETABLIR.load(Ordering::Relaxed) {
+                crate::nu::urgence();
             }
             send(Event::Raccourci(i));
             0
@@ -663,12 +671,14 @@ pub fn set_menu(items: Vec<Item>) {
     }
 }
 
-/// (Ré)enregistre les raccourcis globaux. `urgence` : indice remis à la normale sur ce thread.
-pub fn set_raccourcis(liste: Vec<Touche>, urgence: Option<usize>) {
+/// (Ré)enregistre les raccourcis globaux. `urgence` : indice remis à la normale sur ce thread ;
+/// `retablir` : de même pour le bureau fermé par « Windows nu ».
+pub fn set_raccourcis(liste: Vec<Touche>, urgence: Option<usize>, retablir: Option<usize>) {
     if let Ok(mut r) = RACCOURCIS.lock() {
         *r = liste;
     }
     URGENCE.store(urgence.unwrap_or(usize::MAX), Ordering::Relaxed);
+    RETABLIR.store(retablir.unwrap_or(usize::MAX), Ordering::Relaxed);
     post(WM_SET_HOTKEY, 0, 0);
 }
 
@@ -877,6 +887,14 @@ pub fn eteindre_ecran() {
 pub fn cle(exe: &str) -> String {
     let nom = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_lowercase();
     nom.strip_suffix(".exe").unwrap_or(&nom).to_string()
+}
+
+/// Le raccourci « Rétablir » (ou « Urgence ») tel que Windows l'annonce à ce fil.
+#[cfg(test)]
+pub fn essai_touche(urgence: bool) {
+    set_raccourcis(vec![(0, 0, false); 2], Some(0), Some(1));
+    // SAFETY : ce message ne se sert pas de la fenêtre
+    unsafe { wndproc(std::ptr::null_mut(), WM_HOTKEY, !urgence as usize, 0) };
 }
 
 #[cfg(test)]
