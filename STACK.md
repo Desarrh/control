@@ -133,6 +133,10 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Exe à livrer (v0.18.1)
+
+Sans le nom d'utilisateur Windows, que Rust laisse sinon dans l'exe : `RUSTFLAGS="--remap-path-prefix=%USERPROFILE%\.cargo=cargo --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=<dossier des applis>=copper"`, puis `cargo build --release --locked` sans `.cargo\config.toml`. À vérifier avant de publier : le nom ne doit plus apparaître dans l'exe.
+
 ### Rien ne reste sombre, coupé ou trop fort (v0.18.0)
 
 - **Rétroéclairage d'origine** (`src/ecran/retro.rs`) : noté dans `garde.json` avant la première baisse, par écran, gardé tant qu'il n'est pas remis ; un écran endormi ou débranché est repris quand il répond. Le bouton de luminosité de l'écran, tourné pendant que Control ne baisse rien, devient la nouvelle origine.
