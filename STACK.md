@@ -133,6 +133,18 @@ Mesures (release, mode test invisible, 10/12/2026) :
 | Temps CPU consommé en 20 s, panneau ouvert sur l'Accueil, mode test (sans HUD) | 0 ms (v0.2.0 : aussi avec le fil des LED connecté au faux serveur OpenRGB) |
 | Tests | 86, sur matériel factice et faux serveur OpenRGB (+ lectures seules : WASAPI, plans, modes d'affichage) ; `lecture_reelle` (ignoré par défaut) lit la liste du vrai OpenRGB sans rien écrire |
 
+### Rien ne reste sombre, coupé ou trop fort (v0.18.0)
+
+- **Rétroéclairage d'origine** (`src/ecran/retro.rs`) : noté dans `garde.json` avant la première baisse, par écran, gardé tant qu'il n'est pas remis ; un écran endormi ou débranché est repris quand il répond. Le bouton de luminosité de l'écran, tourné pendant que Control ne baisse rien, devient la nouvelle origine.
+- **Présence** : clavier, souris, plein écran, mais aussi un média qui joue ou un micro pris par une appli (appel). « Pause des médias » n'agit donc plus qu'au verrouillage.
+- **Micro** : ce que Control coupe est noté dans `micro-coupe.json` (`coupes`, `a_rouvrir`, `temporaire`) ; un micro coupé dans Windows avant lui reste coupé, un micro branché pendant une coupure est coupé, puis rouvert avec les autres. L'urgence rouvre tout.
+- **Choix de l'utilisateur ou d'une scène** : résolution, alimentation, minuterie, anti-veille, HUD et volumes savent qui les a changés ; la fin d'une scène ou d'un jeu ne rend que ce qu'elle avait changé.
+- **Résolution** : « Garder (15 s) » / « Revenir », sauf pour une scène ou une fiche de jeu.
+- **Rappels du soir** : assombrissement à part (plancher 30 %), oublié à la fin de la soirée. Scène Dodo : finie à l'heure de réveil.
+- **Arrêt de Windows** (socle 0.8.0, `socle::arret`) : même fermeture que `--quitter`, sans fondu ; ce qui n'aurait pas eu le temps revient au lancement suivant (`a-retablir.json`, maintenant avec la sortie audio et l'entrée vidéo).
+- **Réglages** : fichier abîmé ou illisible dit à l'ouverture, copie gardée (`.bad`).
+- **HUD** : le mode choisi est enregistré ; une scène ne le change que pour sa durée.
+
 ### Écrans, entrée vidéo, sortie par appli, mini-panneau (0.17, branche `vague3`, accord visuel attendu)
 
 - **Écran par écran** (`EcranReg` : écart, plage min–max), par identifiant Windows de l'écran (`hdr::Info::id`). L'écart déplace l'écran sur le curseur unique, la plage borne son rétroéclairage ; `Rendu::pour` fait le calcul. L'urgence remet les écarts à zéro, pas les plages. `garde.json` est maintenant écrit et effacé par le fil `ddc`, par identifiant (l'ancien format est lu).

@@ -48,8 +48,17 @@ pub fn chemin(module: &str) -> PathBuf {
     dossier().join(format!("{module}.json"))
 }
 
-pub fn charger<T: DeserializeOwned + Default>(module: &str) -> T {
-    socle::settings::load_from(&chemin(module))
+pub fn charger<T: DeserializeOwned + Serialize + Default>(module: &str) -> T {
+    lire(&chemin(module))
+}
+
+/// Un fichier abîmé ou illisible est dit une fois ; le socle en garde une copie, ou ne l'écrase pas.
+pub fn lire<T: DeserializeOwned + Serialize + Default>(f: &std::path::Path) -> T {
+    let (r, l) = socle::settings::lire_de(f);
+    if let Some(m) = l.message() {
+        crate::avis::erreur(m);
+    }
+    r
 }
 
 pub fn sauver<T: Serialize>(module: &str, r: &T) -> Result<(), String> {

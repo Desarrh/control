@@ -746,10 +746,10 @@ impl Module {
     }
 
     /// Fin propre : écran remis à la normale, en fondu.
-    pub fn quitter(&mut self) {
+    pub fn quitter(&mut self, fondu: bool) {
         self.flush();
         let de = self.affiche.unwrap_or(Etat::JOUR.rendu());
-        if !de.neutre() && self.r.fondu_ms > 0 {
+        if fondu && !de.neutre() && self.r.fondu_ms > 0 {
             for i in 1..PAS_FONDU {
                 let t = i as f32 / PAS_FONDU as f32;
                 self.ecran.appliquer(&Rendu::melange(&de, &Etat::JOUR.rendu(), t * t * (3.0 - 2.0 * t), self.orig));
@@ -1092,6 +1092,18 @@ mod tests {
         a.urgence();
         assert!(f.borrow().dernier.unwrap().neutre() && a.fondu.is_none());
         assert!(crate::journal::lignes().iter().any(|l| l.contains("réappliqué")));
+    }
+
+    /// Arrêt de Windows : l'écran revient d'un coup, sans le fondu de sortie.
+    #[test]
+    fn arret_sans_fondu() {
+        let (mut a, f) = app();
+        a.niveau(2);
+        assert!(!f.borrow().dernier.unwrap().neutre());
+        a.r.fondu_ms = 5000;
+        let t = Instant::now();
+        a.quitter(false);
+        assert!(f.borrow().dernier.unwrap().neutre() && t.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

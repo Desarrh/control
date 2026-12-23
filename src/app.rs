@@ -227,7 +227,7 @@ impl App {
         let pal = *hab.palette();
         // règle n° 0 : en mode test, jamais le vrai écran ni le vrai son
         let ecran_hw: Box<dyn ecran::ecran::Ecran> = if test { Box::new(ecran::ecran::Faux::demo()) } else { Box::new(ecran::ecran::Win::new()) };
-        let mut re: ecran::model::Reglages = socle::settings::load_from(&ecran::model::chemin());
+        let mut re: ecran::model::Reglages = crate::stockage::lire(&ecran::model::chemin());
         re.migrer();
         let mut sans_audio = false;
         let audio: Box<dyn son::audio::Audio> = if test {
@@ -243,7 +243,7 @@ impl App {
             }
         };
         let maj = r.maj.clone();
-        let rs: son::model::Reglages = socle::settings::load_from(&son::model::chemin());
+        let rs: son::model::Reglages = crate::stockage::lire(&son::model::chemin());
         let mut a = App {
             ecran: ecran::Module::new(ecran_hw, re),
             son: son::Module::new(audio, rs),
@@ -834,20 +834,28 @@ impl App {
         self.flush();
     }
 
-    /// Fin propre : tout à la normale.
+    /// Fin propre : tout à la normale. Windows qui s'arrête ne laisse que 4,5 s : les réglages
+    /// d'abord, pas de fondu, et la résolution (changée pour la session seulement) part avec elle.
     pub fn quitter(&mut self) {
+        self.fermer(socle::arret::en_cours());
+    }
+
+    fn fermer(&mut self, windows_s_arrete: bool) {
+        self.flush();
         if self.scenes.active.take().is_some() {
             self.fin_scene(None);
         }
         self.son.quitter();
-        self.affichage.retablir();
+        if !windows_s_arrete {
+            self.affichage.retablir();
+        }
         self.energie.urgence();
         self.micro.urgence();
         self.presence.ecrire(true);
         self.flush();
         // en fondu (5 s au plus : la version suivante et Copper en attendent 15), puis
         // rétroéclairage d'origine remis tout de suite (le thread DDC ne survit pas à la sortie)
-        self.ecran.quitter();
+        self.ecran.quitter(!windows_s_arrete);
         if !crate::stockage::essai() {
             ecran::ecran::urgence();
         }
@@ -2264,6 +2272,28 @@ mod tests {
         assert_ne!(etat(&a), avant);
         a.remettre(&j);
         assert_eq!(etat(&a), avant);
+    }
+
+    /// Windows s'arrête en pleine scène : tout est remis avant qu'il ne tue l'appli (4,5 s), sans
+    /// le fondu de sortie.
+    #[test]
+    fn arret_de_windows_pendant_une_scene() {
+        let mut a = app();
+        a.ecran.r.auto.actif = false;
+        a.ecran.r.fondu_ms = 0;
+        a.ecran.choisir(ecran::model::Etat::JOUR);
+        let film = a.scenes.trouver("film").unwrap();
+        let s = &mut a.scenes.r.scenes[film];
+        (s.ecran, s.hdr, s.sortie, s.micro, s.energie) = (ecran::model::Action::Niveau("Nuit".into()), Some(true), "Speakers".into(), true, "Power saver".into());
+        let etat = |a: &App| (a.ecran.hdr(), a.son.sortie_actuelle(), a.energie.plan_actif(), a.micro.est_coupe());
+        let avant = etat(&a);
+        a.basculer_scene(film);
+        assert_ne!(etat(&a), avant);
+        a.ecran.r.fondu_ms = 5000;
+        let t = std::time::Instant::now();
+        a.fermer(true);
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert_eq!((etat(&a), a.a_retablir()), (avant, None));
     }
 
     /// Mini-panneau : la molette règle la ligne survolée, un clic change la sortie.
