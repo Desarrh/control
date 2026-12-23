@@ -395,7 +395,7 @@ impl Default for Reglages {
         Reglages {
             niveaux: niveaux_defaut(),
             auto: Auto::default(),
-            profils: vec![Profil { exe: "tube".into(), action: Action::Eclairer, plein_ecran: true }],
+            profils: vec![],
             manuel: None,
             manuel_cle: 0,
             report: 0,
@@ -625,9 +625,10 @@ mod tests {
 
     #[test]
     fn profils() {
-        let r = Reglages::default();
-        assert!(profil_de(&r.profils, r"C:\Apps\Tube.exe", false).is_none());
-        let p = profil_de(&r.profils, r"C:\Apps\Tube.exe", true).unwrap();
+        let r = Reglages { profils: vec![Profil { exe: "video".into(), action: Action::Eclairer, plein_ecran: true }], ..Default::default() };
+        assert!(Reglages::default().profils.is_empty());
+        assert!(profil_de(&r.profils, r"C:\Apps\Video.exe", false).is_none());
+        let p = profil_de(&r.profils, r"C:\Apps\Video.exe", true).unwrap();
         let nuit = r.niveaux[2].etat;
         let e = avec_profil(nuit, &p.action, &r.niveaux);
         assert_eq!((e.lum, e.teinte, e.retro), (1.0, Teinte::Rouge, None));

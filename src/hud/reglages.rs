@@ -74,7 +74,7 @@ impl Default for Reglages {
     fn default() -> Self {
         let exclus = [
             "explorer.exe", "opera.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "vlc.exe", "mpv.exe",
-            "tube.exe", "lecteur-universel.exe", "explorateur.exe", "vigie.exe", "ultimate.exe", "lanceur.exe",
+            "lecteur-universel.exe", "explorateur.exe", "vigie.exe", "ultimate.exe", "lanceur.exe",
             "files.exe", "viewer.exe", "lookout.exe", "launcher.exe",
             "code.exe", "claude.exe", "devenv.exe", "obs64.exe", "applicationframehost.exe", "searchhost.exe",
             "startmenuexperiencehost.exe", "lockapp.exe", "shellexperiencehost.exe",

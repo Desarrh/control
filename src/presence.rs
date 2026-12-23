@@ -100,7 +100,7 @@ impl Default for Reglages {
             ia_auto: true,
             ia_exes: v(&["python", "pythonw", "ollama", "ollama_llama_server", "llama-server", "koboldcpp", "lm studio", "lms", "comfyui"]),
             ia_seuil: 40,
-            ia_basses: v(&["tube", "lecteur", "memoire", "bilan"]),
+            ia_basses: v(&["lecteur", "memoire"]),
             soir: true,
             coucher: ["23:30".into(), "00:30".into()],
             reveil: ["07:30".into(), "09:30".into()],
@@ -109,7 +109,7 @@ impl Default for Reglages {
             insister_apres: 30,
             sursis: 2,
             baisse: 5,
-            fermer: v(&["tube", "lecteur"]),
+            fermer: v(&["lecteur"]),
         }
     }
 }

@@ -43,7 +43,7 @@ Control replaces three earlier apps and keeps their commands working:
 
 **Scenes** apply several settings at once (Gaming, Movie, Bedtime ritual, Work, AI, Bare Windows); pressing again ends the scene and puts everything back. **Per-game profiles** gather everything that changes while a game is in front: screen, volumes, resolution, power plan, HUD, LEDs.
 
-**Bare Windows** frees as much memory as possible: it closes the apps you ticked, then the desktop and taskbar. You see the list and the memory to gain first. A small window stays, with the time, your open windows and **Restore**, which brings everything back. Apps are asked to close, and one that still shows a window ("Save?") is never forced. Terminals and long-running work (AI agents, compilers, Blender, Godot), along with the apps running them, are left alone. If Control stops while the desktop is closed, it comes back by itself and offers to restore. Nothing is changed in Windows: a restart brings everything back too.
+**Bare Windows** (v0.20.0) frees memory: you see the list first, then it closes the apps you ticked, the desktop and the taskbar. **Restore** (`Ctrl+Alt+B`) brings back the desktop and the apps you marked; if Control stops in the meantime, it comes back and offers it. An app that still shows a window is never forced, and terminals and long-running work (AI agents, compilers, Blender, Godot) are left alone.
 
 ## Shortcuts (all configurable)
 

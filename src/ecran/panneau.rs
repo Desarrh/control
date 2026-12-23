@@ -1141,10 +1141,11 @@ mod tests {
     }
 
     #[test]
-    fn profil_tube_plein_ecran_et_pause() {
+    fn profil_plein_ecran_et_pause() {
         let (mut a, f) = app();
+        a.r.profils = vec![Profil { exe: "video".into(), action: Action::Eclairer, plein_ecran: true }];
         a.niveau(2);
-        a.premier = Some((r"C:\x\Tube.exe".into(), 0));
+        a.premier = Some((r"C:\x\Video.exe".into(), 0));
         a.plein = true;
         a.appliquer();
         let r = f.borrow().dernier.unwrap();

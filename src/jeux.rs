@@ -286,10 +286,10 @@ mod tests {
     #[test]
     fn import_et_derivation() {
         let mut j = m();
-        let ecran = vec![ProfilEcran { exe: "tube".into(), action: Action::Eclairer, plein_ecran: true }];
+        let ecran = vec![ProfilEcran { exe: "video".into(), action: Action::Eclairer, plein_ecran: true }];
         let son = vec![ProfilSon { nom: "Valo".into(), declencheur: "valorant".into(), regles: vec![Regle { app: "discord".into(), volume: 80 }] }];
         j.importer(&ecran, &son, &["cs2.exe".into()], &["explorer.exe".into(), "obs64.exe".into(), "notepad.exe".into()]);
-        assert_eq!(j.r.fiches.len(), 4); // tube, valorant, cs2, notepad
+        assert_eq!(j.r.fiches.len(), 4); // video, valorant, cs2, notepad
         let d = j.deriver();
         assert_eq!(d.ecran, ecran);
         assert_eq!(d.son[0].declencheur, "valorant");

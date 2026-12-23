@@ -631,7 +631,7 @@ mod factices {
 
     /// Dossier neuf avec ces programmes factices, et un moteur qui ne voit qu'eux.
     fn scene(nom: &str, noms: &[&str]) -> (PathBuf, Arc<Moteur>, impl Fn(&str) -> String) {
-        assert!(!win::sur_l_ecran(), "à lancer sous fond.exe : jamais sur le vrai bureau");
+        assert!(!win::sur_l_ecran(), "à lancer hors du bureau");
         let d = dossier(nom);
         let e = d.clone();
         let commande = move |n: &str| format!("\"{}\" {ROLE} --exact --ignored", e.join(format!("faux-nu-{n}.exe")).display());
@@ -659,7 +659,7 @@ mod factices {
     /// Le défaut du 23/12/2026 : l'ancien Explorateur reste ouvert sans barre, et en lancer un autre
     /// n'ouvre qu'un dossier. Il faut arrêter l'ancien ; Windows relance alors le bureau.
     #[test]
-    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    #[ignore = "ouvre des fenêtres factices : hors du bureau seulement"]
     fn ancien_bureau_reste_ouvert() {
         let (d, m, _) = scene("fantome", &["bureau", "garde"]);
         assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.bureau()));
@@ -675,7 +675,7 @@ mod factices {
 
     /// PC chargé : le bureau relancé met 20 s à montrer sa barre. Il n'est ni arrêté ni doublé.
     #[test]
-    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    #[ignore = "ouvre des fenêtres factices : hors du bureau seulement"]
     fn bureau_lent() {
         let (d, m, _) = scene("lent", &["bureau", "garde"]);
         assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.bureau()));
@@ -692,7 +692,7 @@ mod factices {
     /// Ancien Explorateur inconnu (fermé par un autre outil), et des dossiers ouverts depuis : au
     /// deuxième essai, tout est arrêté, et le bureau revient.
     #[test]
-    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    #[ignore = "ouvre des fenêtres factices : hors du bureau seulement"]
     fn ancien_inconnu_et_dossiers() {
         let (d, m, commande) = scene("inconnu", &["bureau"]);
         assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.bureau()));
@@ -712,9 +712,9 @@ mod factices {
     /// Control lancé en administrateur : ce qu'il relance ne l'est pas. Un programme ordinaire de la
     /// session compte alors comme le lanceur ; ici, pour un programme factice sans fenêtre.
     #[test]
-    #[ignore = "lance un programme factice : sous fond.exe seulement"]
+    #[ignore = "lance un programme factice : hors du bureau seulement"]
     fn relance_sans_droits_administrateur() {
-        assert!(!win::sur_l_ecran(), "à lancer sous fond.exe");
+        assert!(!win::sur_l_ecran(), "à lancer hors du bureau");
         let d = dossier("droits");
         let exe = d.join("faux-nu-fond.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
@@ -731,11 +731,11 @@ mod factices {
 
     /// De bout en bout avec de vrais processus : fermeture polie, fenêtre qui refuse, icône arrêtée,
     /// enregistrement attendu, bureau fermé, puis rouvert au deuxième essai.
-    /// `fond.exe <essais>.exe programmes_factices --ignored`
+    /// `<essais>.exe programmes_factices --ignored`, dans une station Windows invisible
     #[test]
-    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    #[ignore = "ouvre des fenêtres factices : hors du bureau seulement"]
     fn programmes_factices() {
-        assert!(!win::sur_l_ecran(), "à lancer sous fond.exe : jamais sur le vrai bureau");
+        assert!(!win::sur_l_ecran(), "à lancer hors du bureau");
         let d = dossier("factices");
         let exe = std::env::current_exe().unwrap();
         let commande = |n: &str| format!("\"{}\" {ROLE} --exact --ignored", d.join(format!("faux-nu-{n}.exe")).display());

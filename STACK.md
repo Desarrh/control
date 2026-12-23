@@ -138,7 +138,7 @@ Mesures (release, mode test invisible, 10/12/2026) :
 
 Sans le nom d'utilisateur Windows, que Rust laisse sinon dans l'exe : `RUSTFLAGS="--remap-path-prefix=%USERPROFILE%\.cargo=cargo --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=<dossier des applis>=copper"`, puis `cargo build --release --locked` sans `.cargo\config.toml`. À vérifier avant de publier : le nom ne doit plus apparaître dans l'exe.
 
-### Windows nu (branche `windows-nu`)
+### Windows nu (v0.20.0)
 
 Scène `nu` : ferme une liste d'applis, puis le bureau (`PostMessage` 0x5B4 à `Shell_TrayWnd`, « Quitter l'Explorateur » ; Windows ne le relance pas, mais **le processus reste ouvert sans barre ni bureau**, parfois des heures). Un deuxième appel rétablit. Jamais de fermeture sans l'aperçu, même par `--scene nu`.
 
@@ -150,8 +150,9 @@ Scène `nu` : ferme une liste d'applis, puis le bureau (`PostMessage` 0x5B4 à `
 - **Fermeture** : `WM_CLOSE`, 6 s (15 s si la fenêtre s'est fermée mais que le programme tourne : il enregistre peut-être), puis arrêt de ceux qui n'ont **plus aucune fenêtre**. Une fenêtre encore ouverte n'est jamais forcée. Copie de fichiers en cours : bureau gardé.
 - **Jamais fermés** : `TRAVAIL` (et tout programme qui en a lancé un, terminal d'éditeur compris) et `GARDES`, dans `nu.rs` ; tout ce qui est sous le dossier de Windows.
 - **Réglages** `nu.json` : `fermer` (`début*`, `?` = jamais de force), `garder`, `relancer`, `applis` (boutons), `raccourci`, `absent` / `present` (commandes de « Je m'en vais », sans elles pas de case). Un `nu.json` à côté de l'exe sert de départ s'il n'y en a pas encore.
-- **Essais** : `Faux` pour la logique. Vrais processus factices, hors du bureau seulement (refusent de démarrer sur `WinSta0`) : `fond.exe <essais>.exe programmes_factices --ignored`, et de même `ancien_bureau_reste_ouvert`, `bureau_lent`, `ancien_inconnu_et_dossiers`. Le faux bureau perd sa barre mais **reste ouvert**, comme le vrai : un faux qui se termine cachait le défaut. Un essai ne peut pas viser l'Explorateur (`Win::pour`, `Win::reel`). Vrai `Control.exe` en mode test avec un faux bureau : `CENTRE_NU_BARRE`, `CENTRE_NU_BUREAU`, `CENTRE_NU_SEULEMENT`. Images : `CENTRE_CAPTURES=<dossier>`, `images_sans_fenetre`.
-- **Pas vérifié** : le vrai bureau, jamais fermé ni relancé par un essai de Control. Arrêter l'ancien Explorateur y a marché une fois, à la main (23/12/2026 : bureau revenu en moins de 8 s).
+- **Essais** : `Faux` pour la logique. Vrais processus factices, dans une station Windows invisible seulement (refusent de démarrer sur `WinSta0`) : `<essais>.exe programmes_factices --ignored`, et de même `ancien_bureau_reste_ouvert`, `bureau_lent`, `ancien_inconnu_et_dossiers`. Le faux bureau perd sa barre mais **reste ouvert**, comme le vrai : un faux qui se termine cachait le défaut. Un essai ne peut pas viser l'Explorateur (`Win::pour`, `Win::reel`). Vrai `Control.exe` en mode test avec un faux bureau : `CENTRE_NU_BARRE`, `CENTRE_NU_BUREAU`, `CENTRE_NU_SEULEMENT`. Images : `CENTRE_CAPTURES=<dossier>`, `images_sans_fenetre`.
+- **Vrai bureau** : jamais fermé ni relancé par un essai automatique. Fermé puis rétabli une fois pour de vrai, à la main (23/12/2026).
+- **Réglages d'origine** (v0.20.0) : plus aucun profil d'écran, et seulement des noms d'applis publiques dans les listes (IA, soir, HUD). Les réglages déjà enregistrés gardent les leurs.
 
 ### Scènes à soi, son sur son fil (v0.19.0)
 
