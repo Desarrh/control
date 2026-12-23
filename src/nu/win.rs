@@ -2,7 +2,7 @@
 //! de « Quitter l'Explorateur »), relance sans droits administrateur même si Control en a.
 //! En essai, seulement des programmes factices (`Win::factice`), jamais l'Explorateur.
 
-use super::{Fenetre, Programme, Reste, Systeme};
+use super::{Ancien, Fenetre, Programme, Reste, Systeme};
 use socle::tr;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,7 +36,7 @@ pub struct Win {
     barre: String,
     /// commande qui ouvre le bureau
     bureau: String,
-    /// verrou tenu par l'Explorateur tant qu'il est le bureau
+    /// verrou tenu par l'Explorateur tant qu'il est le bureau ; en essai, celui du faux bureau
     verrou: String,
     /// essais : seuls les programmes dont le nom commence ainsi existent
     seulement: Option<String>,
@@ -60,7 +60,37 @@ impl Win {
         if barre.contains("Shell_") || bureau.to_lowercase().contains("explorer") || seulement.len() < 4 {
             return None;
         }
-        Some(Win { barre: barre.into(), bureau: bureau.into(), verrou: String::new(), seulement: Some(seulement.to_lowercase()) })
+        Some(Win { barre: barre.into(), bureau: bureau.into(), verrou: "ControlEssaiVerrou".into(), seulement: Some(seulement.to_lowercase()) })
+    }
+
+    /// Chemin de l'exe du bureau, sans ses arguments.
+    fn exe_bureau(&self) -> &str {
+        self.bureau.trim_start_matches('"').split('"').next().unwrap_or_default()
+    }
+
+    /// Les processus de cet exe dans la session, avec leur date de création.
+    fn explorateurs(&self, droits: u32) -> Vec<(Ancien, Poignee)> {
+        let exe = self.exe_bureau();
+        let cle = crate::tray::cle(exe);
+        processus(self.seulement.as_deref())
+            .into_iter()
+            .filter(|p| p.cle == cle && crate::tray::exe_of(p.pid).is_some_and(|e| e.eq_ignore_ascii_case(exe)))
+            .filter_map(|p| {
+                let h = Poignee::ouvrir(p.pid, PROCESS_QUERY_LIMITED_INFORMATION | droits)?;
+                Some((Ancien { pid: p.pid, cree: cree(&h)? }, h))
+            })
+            .collect()
+    }
+
+    fn verrou_pris(&self) -> bool {
+        // SAFETY : poignée fermée aussitôt
+        unsafe {
+            let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, large(&self.verrou).as_ptr());
+            if !m.is_null() {
+                CloseHandle(m);
+            }
+            !m.is_null()
+        }
     }
 
     fn fenetre_barre(&self) -> HWND {
@@ -177,6 +207,29 @@ fn memoire_de(h: &Poignee) -> u64 {
         m.PrivateUsage.min(m.WorkingSetSize) as u64
     }
 }
+
+/// Date de création d'un processus (FILETIME : centaines de nanosecondes).
+fn cree(h: &Poignee) -> Option<u64> {
+    let f = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    // SAFETY : structures locales
+    unsafe {
+        let mut t: [FILETIME; 4] = std::mem::zeroed();
+        let [a, b, c, d] = &mut t;
+        (GetProcessTimes(h.0, a, b, c, d) != 0).then(|| f(t[0]))
+    }
+}
+
+fn maintenant() -> u64 {
+    // SAFETY : structure locale
+    unsafe {
+        let mut t: FILETIME = std::mem::zeroed();
+        windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut t);
+        (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
+    }
+}
+
+/// Un Explorateur aussi jeune finit peut-être de s'ouvrir.
+const JEUNE: u64 = 20 * 10_000_000;
 
 /// Droits administrateur ? None si Windows ne répond pas.
 fn eleve(pid: u32) -> Option<bool> {
@@ -323,7 +376,7 @@ fn notre_bureau() -> Vec<u16> {
 
 /// Lance une ligne de commande, sans console ni nos poignées. `parent` : ce processus-là compte
 /// comme le lanceur, et donne ses droits.
-fn demarrer(ligne: &str, parent: Option<u32>) -> Result<u32, String> {
+pub fn demarrer(ligne: &str, parent: Option<u32>) -> Result<u32, String> {
     let erreur = || std::io::Error::last_os_error().to_string();
     let mut cmd = large(ligne);
     let mut bureau = notre_bureau();
@@ -469,8 +522,7 @@ impl Systeme for Win {
     }
 
     fn memoire_bureau(&self) -> u64 {
-        let cle = crate::tray::cle(self.bureau.trim_matches('"'));
-        processus(self.seulement.as_deref()).iter().filter(|p| p.cle == cle).filter_map(|p| Some(memoire_de(&Poignee::ouvrir(p.pid, PROCESS_QUERY_LIMITED_INFORMATION)?))).sum()
+        self.explorateurs(0).iter().map(|(_, h)| memoire_de(h)).sum()
     }
 
     fn copie(&self) -> bool {
@@ -485,27 +537,43 @@ impl Systeme for Win {
         }
     }
 
-    fn ouvrir_bureau(&self, essai: u32) -> Result<(), String> {
-        // tant que l'ancien tient le verrou, un nouvel Explorateur n'ouvrirait qu'un dossier
-        if !self.verrou.is_empty() {
-            for _ in 0..20 {
-                // SAFETY : poignée fermée aussitôt
-                let pris = unsafe {
-                    let m = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, large(&self.verrou).as_ptr());
-                    if !m.is_null() {
-                        CloseHandle(m);
+    fn processus_bureau(&self) -> Option<Ancien> {
+        let mut pid = 0u32;
+        // SAFETY : entier local ; une poignée nulle laisse 0
+        unsafe { GetWindowThreadProcessId(self.fenetre_barre(), &mut pid) };
+        self.explorateurs(0).into_iter().map(|(a, _)| a).find(|a| a.pid == pid)
+    }
+
+    fn finir_ancien(&self, ancien: Option<Ancien>, tous: bool) -> bool {
+        let fenetres: Vec<u32> = toutes().into_iter().filter(|(h, _)| vraie_fenetre(*h)).map(|(_, p)| p).collect();
+        let mut fini = false;
+        for (a, h) in self.explorateurs(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE) {
+            let lui = match ancien {
+                Some(x) => a == x,
+                None => !fenetres.contains(&a.pid),
+            };
+            // la barre est revenue entre-temps : plus rien à arrêter
+            if (tous || lui) && !self.bureau() {
+                // SAFETY : poignée ouverte sur ce processus, reconnu à son exe et à sa date. Même
+                // code de sortie (-1) que l'arrêt après lequel Windows a relancé le bureau le 23/12/2026
+                unsafe {
+                    if TerminateProcess(h.0, u32::MAX) != 0 {
+                        WaitForSingleObject(h.0, 2000);
+                        fini = true;
                     }
-                    !m.is_null()
-                };
-                if !pris || self.bureau() {
-                    break;
                 }
-                std::thread::sleep(Duration::from_millis(100));
             }
         }
-        if self.bureau() {
-            return Ok(());
-        }
+        fini
+    }
+
+    fn bureau_en_route(&self, ancien: Option<Ancien>) -> bool {
+        let pris = self.verrou_pris();
+        let t = maintenant();
+        self.explorateurs(0).iter().any(|(a, _)| Some(*a) != ancien && (pris || t.saturating_sub(a.cree) < JEUNE))
+    }
+
+    fn ouvrir_bureau(&self, essai: u32) -> Result<(), String> {
         // directement si l'on a des droits ordinaires ; l'autre chemin à l'essai suivant
         let direct = eleve(std::process::id()) != Some(true) && !en_paquet();
         let parent = if direct == (essai.is_multiple_of(2)) { None } else { self.parent_ordinaire() };
@@ -612,6 +680,24 @@ pub fn essai_mandataire(ligne: &str) -> (u32, u32, Option<bool>) {
     let vu = processus(Some("faux-nu-")).into_iter().find(|p| p.pid == pid).expect("absent de la session");
     assert_eq!(vu.parent, parent);
     (pid, parent, eleve(pid))
+}
+
+/// Processus factices de ce nom : numéros.
+#[cfg(test)]
+pub fn factices(cle: &str) -> Vec<u32> {
+    processus(Some("faux-nu-")).into_iter().filter(|p| p.cle == cle).map(|p| p.pid).collect()
+}
+
+/// Attend la fin d'un processus factice et rend son code de sortie.
+#[cfg(test)]
+pub fn fin_de(pid: u32) -> Option<u32> {
+    let h = Poignee::ouvrir(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut code = 0u32;
+    // SAFETY : poignée vivante, entier local
+    unsafe {
+        WaitForSingleObject(h.0, INFINITE);
+        (GetExitCodeProcess(h.0, &mut code) != 0).then_some(code)
+    }
 }
 
 /// Toutes les fenêtres de cette station, pour comprendre un essai raté.

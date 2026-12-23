@@ -24,6 +24,7 @@ Retour = Restoring
 Retour, essai {n} = Restoring, try {n}
 Le bureau n'est pas revenu = The desktop did not come back
 Le bureau est fermé = The desktop is closed
+Copie de fichiers en cours = Files are being copied
 Redémarrer le PC remet tout = Restarting the PC brings it all back
 Control s'était arrêté = Control had stopped
 Réessayer = Try again

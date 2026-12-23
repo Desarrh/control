@@ -358,7 +358,11 @@ impl Module {
         let (icone, couleur) = if echec { (Icon::Warning, p.del) } else { (Icon::Info, p.accent) };
         icons::paint(ui.painter(), Rect::from_center_size(pos2(z.left() + 12.0, z.top() + 36.0), vec2(22.0, 22.0)), icone, couleur);
         dessin::ligne(ui, pos2(z.left() + 34.0, z.top() + 36.0), if echec { tr!("Le bureau n'est pas revenu") } else { tr!("Le bureau est fermé") }, dessin::fb(16.0), p.text, z.width() - 34.0);
-        let sous = if echec { tr!("Redémarrer le PC remet tout") } else { tr!("Control s'était arrêté") };
+        let sous = match (echec, self.vue.copie) {
+            (true, true) => tr!("Copie de fichiers en cours"),
+            (true, false) => tr!("Redémarrer le PC remet tout"),
+            _ => tr!("Control s'était arrêté"),
+        };
         dessin::ligne(ui, pos2(z.left() + 34.0, z.top() + 66.0), sous, dessin::f(13.5), p.muted, z.width() - 34.0);
         if !self.vue.erreur.is_empty() {
             ui.interact(Rect::from_min_size(z.min, vec2(z.width(), 90.0)), Id::unique("nu.erreur"), Sense::hover()).on_hover_text(&self.vue.erreur);

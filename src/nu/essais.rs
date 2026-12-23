@@ -52,6 +52,7 @@ fn etat_ecrit_avant_toute_fermeture() {
     assert_eq!(faux(&m).journal, ["veilleur", "demande navigateur", "demande notes", "demande chat", "arrêt chat", "ferme le bureau"], "« SANS ÉTAT » : fermé trop tôt");
     assert_eq!(m.vue().phase, Phase::Active);
     let e = lire_etat(&f).unwrap();
+    assert_eq!(e.ancien, Some(Ancien { pid: 7, cree: 70 }), "l'Explorateur à arrêter au retour est noté avant de fermer");
     assert_eq!((e.libre, e.relancer.as_slice()), (21 * GO, &[Relance { cle: "chat".into(), commande: r#""C:\Apps\chat.exe""#.into() }][..]));
 
     // un dossier à la place du fichier : l'écriture échoue
@@ -157,7 +158,7 @@ fn reprise_apres_un_plantage() {
     // un autre Control démarre et ne sait que ce qui est sur le disque
     let suivant = |bureau: bool, demarrage: i64| {
         let faux_ = Faux::new(f.clone(), vec![]);
-        (faux_.e().bureau, faux_.e().demarrage) = (bureau, demarrage);
+        (faux_.e().bureau, faux_.e().ancien, faux_.e().demarrage) = (bureau, !bureau, demarrage);
         let m = Moteur::new(Box::new(faux_), f.clone());
         m.reprendre();
         m
@@ -168,7 +169,7 @@ fn reprise_apres_un_plantage() {
     assert_eq!((s.vue.phase, s.montree(), s.raccourci()), (Phase::Reprise, true, Some(RACCOURCI)));
     assert_eq!(faux(&m).journal, ["veilleur"], "surveillé lui aussi, et rien d'autre sans réponse");
     assert!(m.retablir() && m.sys.bureau() && !f.exists());
-    assert_eq!(faux(&m).journal[1..], ["ouvre le bureau 0", r#"lance "C:\Apps\chat.exe""#]);
+    assert_eq!(faux(&m).journal[1..], ["arrête l'ancien", r#"lance "C:\Apps\chat.exe""#]);
 
     // « Rester » : la scène reprend, « Rétablir » marche toujours
     ecrire_etat(&f, &Etat { depuis: 5, relances: 2, ..Default::default() }).unwrap();
@@ -230,21 +231,56 @@ fn nouvel_essai_si_la_barre_ne_revient_pas() {
     faux(&m).journal.clear();
     (faux(&m).echecs, faux(&m).ecoule) = (1, Duration::ZERO);
     assert!(m.retablir());
-    assert_eq!(faux(&m).journal[..2], ["ouvre le bureau 0", "ouvre le bureau 1"]);
-    assert!(faux(&m).ecoule >= ATTENTE_BUREAU, "{:?}", faux(&m).ecoule);
+    assert_eq!(faux(&m).journal[..2], ["arrête l'ancien", "ouvre le bureau 0"], "Windows ne l'a pas relancé : on le lance");
+    assert!(faux(&m).ecoule >= ATTENTE_RETOUR, "{:?}", faux(&m).ecoule);
     assert!(!f.exists());
 
     m.annuler.store(false, Ordering::SeqCst);
     m.fermer(&plan(&m));
     faux(&m).journal.clear();
-    faux(&m).echecs = 3;
+    (faux(&m).echecs, faux(&m).windows_relance) = (3, false);
     assert!(!m.retablir());
-    assert_eq!(faux(&m).journal, ["ouvre le bureau 0", "ouvre le bureau 1", "ouvre le bureau 2"]);
+    assert_eq!(faux(&m).journal, ["arrête l'ancien", "ouvre le bureau 0", "ouvre le bureau 1", "ouvre le bureau 2"]);
     assert_eq!((m.vue().phase, f.is_file()), (Phase::Echec, true), "l'état reste pour réessayer");
     let mut s = Module::avec(m.clone(), Reglages::default());
     s.tick(false);
     assert!(s.montree() && s.raccourci().is_some());
     assert!(m.retablir() && m.sys.bureau() && !f.exists());
+}
+
+/// 4 bis. Le défaut du 23/12/2026 : l'ancien Explorateur reste ouvert sans barre. L'arrêter d'abord ;
+/// jamais pendant une copie de fichiers, ni quand la barre est là.
+#[test]
+fn ancien_explorateur_arrete_d_abord() {
+    let (m, f) = moteur("ancien");
+    m.fermer(&plan(&m));
+    faux(&m).journal.clear();
+    faux(&m).copie = true;
+    assert!(!m.retablir());
+    assert_eq!((m.vue().phase, m.vue().copie, f.is_file()), (Phase::Echec, true, true));
+    assert!(faux(&m).journal.is_empty(), "{:?}", faux(&m).journal);
+    faux(&m).copie = false;
+    assert!(m.retablir());
+    assert_eq!(faux(&m).journal[0], "arrête l'ancien");
+    assert!(!faux(&m).journal.iter().any(|x| x.starts_with("ouvre")), "Windows l'a relancé : pas de deuxième, qui ouvrirait un dossier");
+    // un Explorateur figé, qui garde le verrou sans barre : attendu deux fois, arrêté à la troisième
+    m.annuler.store(false, Ordering::SeqCst);
+    m.fermer(&plan(&m));
+    let mut e = lire_etat(&f).unwrap();
+    e.ancien = None;
+    ecrire_etat(&f, &e).unwrap();
+    faux(&m).en_route = true;
+    faux(&m).journal.clear();
+    faux(&m).ecoule = Duration::ZERO;
+    assert!(m.retablir());
+    assert_eq!(faux(&m).journal[0], "arrête l'ancien");
+    assert!(faux(&m).ecoule >= 2 * (ATTENTE_RETOUR + ATTENTE_LENTE), "{:?}", faux(&m).ecoule);
+    // barre déjà là : rien n'est arrêté
+    m.annuler.store(false, Ordering::SeqCst);
+    m.fermer(&plan(&m));
+    (faux(&m).bureau, faux(&m).ancien) = (true, true);
+    faux(&m).journal.clear();
+    assert!(m.retablir() && !faux(&m).journal.contains(&"arrête l'ancien".into()));
 }
 
 /// Un travail non enregistré n'est jamais perdu : une fenêtre encore ouverte n'est pas forcée.
@@ -477,6 +513,7 @@ mod factices {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const BARRE: &str = "ControlEssaiBarre";
+    const BARRE_VERROU: &str = "ControlEssaiVerrou";
     const ROLE: &str = "nu::essais::factices::role";
 
     fn large(s: &str) -> Vec<u16> {
@@ -491,12 +528,21 @@ mod factices {
         std::env::current_exe().unwrap().with_file_name(f)
     }
 
+    static VERROU: AtomicIsize = AtomicIsize::new(0);
+
     unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         static ENREGISTRE: AtomicIsize = AtomicIsize::new(0);
         // SAFETY : messages de la fenêtre créée par `role`
         unsafe {
             match (msg, nom().as_str()) {
-                (0x5B4, "faux-nu-bureau") | (WM_CLOSE, "faux-nu-poli") => PostQuitMessage(0),
+                (WM_CLOSE, "faux-nu-poli") => PostQuitMessage(0),
+                // comme le vrai (vu le 23/12/2026) : plus de barre ni de verrou, mais il reste ouvert
+                (0x5B4, "faux-nu-bureau") => {
+                    DestroyWindow(h);
+                    CloseHandle(VERROU.swap(0, Ordering::SeqCst) as HANDLE);
+                    std::thread::sleep(Duration::from_secs(150));
+                    std::process::exit(3);
+                }
                 // se range près de l'horloge
                 (WM_CLOSE, "faux-nu-icone") => drop(ShowWindow(h, SW_HIDE)),
                 // ferme sa fenêtre, puis met 8 s à enregistrer
@@ -533,16 +579,46 @@ mod factices {
             if n > 0 {
                 return std::fs::write(f, (n - 1).to_string()).unwrap();
             }
+            // un autre tourne déjà : comme l'Explorateur, il n'ouvre qu'un dossier
+            if win::factices(&nom).len() > 1 {
+                return fenetre("ControlEssaiFenetre", "Home");
+            }
+            // SAFETY : verrou gardé jusqu'à la fermeture du bureau
+            VERROU.store(unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, large(BARRE_VERROU).as_ptr()) } as isize, Ordering::SeqCst);
+            // PC chargé : la barre met du temps à venir
+            let s = std::fs::read_to_string(a_cote("lenteur.txt")).ok().and_then(|t| t.parse().ok()).unwrap_or(0);
+            std::thread::sleep(Duration::from_secs(s));
+            return fenetre(BARRE, &nom);
+        }
+        // Windows : relance le bureau s'il est arrêté, pas s'il est sorti proprement
+        if nom == "faux-nu-garde" {
+            let fin = Instant::now() + Duration::from_secs(120);
+            while Instant::now() < fin {
+                let Some(pid) = win::factices("faux-nu-bureau").first().copied() else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
+                if win::fin_de(pid).is_some_and(|c| c > 1) {
+                    std::thread::sleep(Duration::from_secs(2));
+                    win::demarrer(&format!("\"{}\" {ROLE} --exact --ignored", a_cote("faux-nu-bureau.exe").display()), None).unwrap();
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+            return;
         }
         if nom == "faux-nu-fond" {
             return std::thread::sleep(Duration::from_secs(150));
         }
+        fenetre("ControlEssaiFenetre", &nom);
+    }
+
+    fn fenetre(classe: &str, titre: &str) {
         // SAFETY : classe et fenêtre de ce processus, boucle de messages sur ce fil
         unsafe {
-            let classe = large(if nom == "faux-nu-bureau" { BARRE } else { "ControlEssaiFenetre" });
+            let classe = large(classe);
             let wc = WNDCLASSW { lpfnWndProc: Some(proc_), lpszClassName: classe.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc);
-            let h = CreateWindowExW(0, classe.as_ptr(), large(&nom).as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let h = CreateWindowExW(0, classe.as_ptr(), large(titre).as_ptr(), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
             assert!(!h.is_null());
             ShowWindow(h, SW_SHOWNOACTIVATE);
             SetTimer(h, 1, 150_000, None);
@@ -551,6 +627,86 @@ mod factices {
                 DispatchMessageW(&m);
             }
         }
+    }
+
+    /// Dossier neuf avec ces programmes factices, et un moteur qui ne voit qu'eux.
+    fn scene(nom: &str, noms: &[&str]) -> (PathBuf, Arc<Moteur>, impl Fn(&str) -> String) {
+        assert!(!win::sur_l_ecran(), "à lancer sous fond.exe : jamais sur le vrai bureau");
+        let d = dossier(nom);
+        let e = d.clone();
+        let commande = move |n: &str| format!("\"{}\" {ROLE} --exact --ignored", e.join(format!("faux-nu-{n}.exe")).display());
+        for n in noms {
+            std::fs::copy(std::env::current_exe().unwrap(), d.join(format!("faux-nu-{n}.exe"))).unwrap();
+        }
+        let m = Moteur::new(Box::new(win::Win::pour(BARRE, &commande("bureau"), "faux-nu-").unwrap()), d.join("nu-etat.json"));
+        for n in noms {
+            m.sys.lancer(&commande(n)).unwrap();
+        }
+        (d, m, commande)
+    }
+
+    fn menage(d: PathBuf, m: &Moteur) {
+        for _ in 0..3 {
+            for p in m.sys.programmes() {
+                m.sys.arreter(&p);
+            }
+        }
+        assert!(m.jusqua(Duration::from_secs(5), |_| m.sys.programmes().is_empty()), "{:?}", m.sys.programmes());
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Le défaut du 23/12/2026 : l'ancien Explorateur reste ouvert sans barre, et en lancer un autre
+    /// n'ouvre qu'un dossier. Il faut arrêter l'ancien ; Windows relance alors le bureau.
+    #[test]
+    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    fn ancien_bureau_reste_ouvert() {
+        let (d, m, _) = scene("fantome", &["bureau", "garde"]);
+        assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.bureau()));
+        m.fermer(&Plan { bureau: true, ..Default::default() });
+        assert!(!m.sys.bureau() && win::factices("faux-nu-bureau").len() == 1, "fermé, mais toujours là");
+        let t = Instant::now();
+        let la = m.retablir();
+        println!("retour : {la} en {:?}, phase {:?}, bureaux {:?}, fenêtres {:?}", t.elapsed(), m.vue().phase, win::factices("faux-nu-bureau"), m.sys.fenetres());
+        let (seul, dossiers) = (win::factices("faux-nu-bureau").len(), m.sys.fenetres().iter().filter(|f| f.titre == "Home").count());
+        menage(d, &m);
+        assert!(la && seul == 1 && dossiers == 0);
+    }
+
+    /// PC chargé : le bureau relancé met 20 s à montrer sa barre. Il n'est ni arrêté ni doublé.
+    #[test]
+    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    fn bureau_lent() {
+        let (d, m, _) = scene("lent", &["bureau", "garde"]);
+        assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.bureau()));
+        m.fermer(&Plan { bureau: true, ..Default::default() });
+        std::fs::write(d.join("lenteur.txt"), "20").unwrap();
+        let t = Instant::now();
+        let la = m.retablir();
+        println!("retour lent : {la} en {:?}, essai {}, bureaux {:?}", t.elapsed(), m.vue().essai, win::factices("faux-nu-bureau"));
+        let (seul, dossiers) = (win::factices("faux-nu-bureau").len(), m.sys.fenetres().iter().filter(|f| f.titre == "Home").count());
+        menage(d, &m);
+        assert!(la && seul == 1 && dossiers == 0 && t.elapsed() > Duration::from_secs(20));
+    }
+
+    /// Ancien Explorateur inconnu (fermé par un autre outil), et des dossiers ouverts depuis : au
+    /// deuxième essai, tout est arrêté, et le bureau revient.
+    #[test]
+    #[ignore = "ouvre des fenêtres factices : sous fond.exe seulement"]
+    fn ancien_inconnu_et_dossiers() {
+        let (d, m, commande) = scene("inconnu", &["bureau"]);
+        assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.bureau()));
+        m.sys.fermer_bureau();
+        assert!(m.jusqua(Duration::from_secs(5), |_| !m.sys.bureau()));
+        m.sys.lancer(&commande("bureau")).unwrap();
+        assert!(m.jusqua(Duration::from_secs(20), |_| m.sys.fenetres().iter().any(|f| f.titre == "Home")), "un dossier, pas le bureau");
+        ecrire_etat(&m.fichier, &Etat { depuis: m.sys.heure(), ..Default::default() }).unwrap();
+        let t = Instant::now();
+        let la = m.retablir();
+        println!("ancien inconnu : {la} en {:?}, bureaux {:?}", t.elapsed(), win::factices("faux-nu-bureau"));
+        let seul = win::factices("faux-nu-bureau").len();
+        menage(d, &m);
+        assert!(la && seul == 1);
     }
 
     /// Control lancé en administrateur : ce qu'il relance ne l'est pas. Un programme ordinaire de la
@@ -609,7 +765,9 @@ mod factices {
         m.fermer(&plan);
         println!("fermeture : {:?}", t.elapsed());
         assert_eq!((m.vue().phase, m.vue().restes.as_slice()), (Phase::Active, &["faux-nu-tetu".to_string()][..]));
-        assert_eq!(la(&m), ["tetu"]);
+        assert_eq!(la(&m), ["bureau", "tetu"], "le bureau fermé reste ouvert sans barre");
+        let ancien = lire_etat(&f).unwrap().ancien.expect("noté");
+        assert_eq!(win::factices("faux-nu-bureau"), [ancien.pid]);
         assert!(d.join("lent.txt").is_file(), "arrêté pendant qu'il enregistrait");
         assert!(!m.sys.bureau() && f.is_file());
         assert_eq!(m.sys.fenetres().iter().map(|f| f.titre.as_str()).collect::<Vec<_>>(), ["Enregistrer ?"]);
@@ -619,9 +777,10 @@ mod factices {
         let t = Instant::now();
         assert!(m.retablir());
         println!("retour au deuxième essai : {:?}", t.elapsed());
-        assert!(t.elapsed() >= ATTENTE_BUREAU && m.sys.bureau() && !f.exists());
-        // sans mandataire, les droits et le bureau (au sens de Windows) sont les nôtres
-        assert!(la(&m).contains(&"bureau".into()));
+        assert!(t.elapsed() >= ATTENTE_RETOUR && m.sys.bureau() && !f.exists());
+        // l'ancien est arrêté, un seul bureau tourne, aucun dossier ouvert à la place
+        let v = win::factices("faux-nu-bureau");
+        assert!(v.len() == 1 && v[0] != ancien.pid && !m.sys.fenetres().iter().any(|f| f.titre == "Home"), "{v:?}");
 
         // ménage : seulement nos copies
         m.sys.fermer_bureau();

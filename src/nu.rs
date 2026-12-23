@@ -6,6 +6,8 @@
 //! - le raccourci global agit depuis le fil de l'icône, même si l'interface est bloquée ;
 //! - un veilleur (`Control.exe --veilleur <pid>`) relance Control s'il s'arrête sans prévenir, et
 //!   rouvre le bureau lui-même si Control ne tient pas ;
+//! - l'ancien Explorateur, resté ouvert sans barre, est arrêté d'abord : tant qu'il est là, en lancer
+//!   un autre n'ouvre qu'un dossier ;
 //! - si la barre des tâches ne revient pas, on réessaie ; après trois échecs, l'état est gardé ;
 //! - la première fois, tout revient seul au bout de 30 s sans réponse.
 //!
@@ -29,6 +31,10 @@ const ATTENTE_APPLI: Duration = Duration::from_secs(6);
 /// fenêtre fermée, programme encore là : il finit peut-être d'enregistrer
 const ATTENTE_FIN: Duration = Duration::from_secs(15);
 const ATTENTE_BUREAU: Duration = Duration::from_secs(5);
+/// Windows relance le bureau lui-même, en moins de 8 s (vu le 23/12/2026)
+const ATTENTE_RETOUR: Duration = Duration::from_secs(8);
+/// un bureau est en train de s'ouvrir sur un PC chargé : ni l'arrêter, ni en lancer un autre
+const ATTENTE_LENTE: Duration = Duration::from_secs(30);
 const ESSAIS: u32 = 3;
 /// avant de relancer les applis, le bureau finit de s'installer
 const PAUSE_APPLIS: Duration = Duration::from_millis(2500);
@@ -178,6 +184,14 @@ pub trait Systeme: Send + Sync {
     /// L'Explorateur copie ou déplace des fichiers.
     fn copie(&self) -> bool;
     fn fermer_bureau(&self);
+    /// Le processus de la barre des tâches, à reconnaître au retour.
+    fn processus_bureau(&self) -> Option<Ancien>;
+    /// Arrête l'Explorateur resté ouvert sans barre : `ancien`, ou, s'il n'a pas été noté, celui qui
+    /// n'a pas de fenêtre ; `tous` : ses dossiers ouverts aussi. Windows relance alors le bureau.
+    /// Vrai si un processus a été arrêté. Rien si la barre est là.
+    fn finir_ancien(&self, ancien: Option<Ancien>, tous: bool) -> bool;
+    /// Un autre Explorateur que `ancien` est en train de devenir le bureau.
+    fn bureau_en_route(&self, ancien: Option<Ancien>) -> bool;
     /// `essai` : 0, puis 1, 2 si la barre n'est pas revenue.
     fn ouvrir_bureau(&self, essai: u32) -> Result<(), String>;
     /// Lance le veilleur de ce processus.
@@ -203,11 +217,22 @@ pub struct Relance {
     pub commande: String,
 }
 
+/// Un processus, reconnu même si Windows redonne son numéro à un autre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ancien {
+    pub pid: u32,
+    /// date de création (FILETIME)
+    pub cree: u64,
+}
+
 /// `nu-etat.json` : ce que « Rétablir » doit refaire, même lancé par un autre Control.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Etat {
     pub depuis: i64,
+    /// l'Explorateur qui tenait le bureau : il reste ouvert sans barre, et empêche le suivant de la
+    /// reprendre
+    pub ancien: Option<Ancien>,
     pub relancer: Vec<Relance>,
     /// commande de retour de « Je m'en vais »
     pub present: String,
@@ -359,6 +384,7 @@ impl Moteur {
             }
             let mut etat = Etat {
                 depuis: self.sys.heure(),
+                ancien: self.sys.processus_bureau(),
                 relancer: plan.programmes.iter().filter(|p| p.2).map(|(p, ..)| Relance { cle: p.cle.clone(), commande: self.sys.commande(p) }).collect(),
                 present: plan.absent.as_ref().map(|a| a.1.clone()).unwrap_or_default(),
                 libre: self.sys.memoire().0,
@@ -484,6 +510,7 @@ impl Moteur {
             v.phase = Phase::Retour;
             v.limite = None;
             v.essai = 0;
+            v.copie = false;
             v.erreur.clear();
         });
         let mut la = self.sys.bureau();
@@ -491,11 +518,13 @@ impl Moteur {
             if la {
                 break;
             }
-            self.poser(|v| v.essai = essai + 1);
-            if let Err(e) = self.sys.ouvrir_bureau(essai) {
-                self.poser(|v| v.erreur = e);
+            // arrêter l'Explorateur couperait la copie : « Réessayer » quand elle est finie
+            if self.sys.copie() {
+                self.poser(|v| v.copie = true);
+                break;
             }
-            la = self.jusqua(ATTENTE_BUREAU, |_| self.sys.bureau());
+            self.poser(|v| v.essai = essai + 1);
+            la = self.rouvrir(etat.ancien, essai);
         }
         if !etat.present.is_empty() {
             let _ = self.sys.lancer(&etat.present);
@@ -516,6 +545,23 @@ impl Moteur {
         let _ = std::fs::remove_file(&self.fichier);
         self.poser(|v| *v = Vue { retours: v.retours + 1, ..Default::default() });
         true
+    }
+
+    /// Un essai : arrêter l'ancien Explorateur, laisser Windows relancer le bureau, sinon le lancer.
+    fn rouvrir(&self, ancien: Option<Ancien>, essai: u32) -> bool {
+        let en_route = || self.sys.bureau_en_route(ancien);
+        // l'ancien, bien reconnu, est arrêté sans hésiter ; les autres, seulement si aucun ne s'ouvre,
+        // ou au dernier essai : celui qui devait s'ouvrir est figé
+        if (essai == 0 && ancien.is_some()) || essai + 1 == ESSAIS || !en_route() {
+            if self.sys.finir_ancien(ancien, essai > 0) {
+                self.jusqua(ATTENTE_RETOUR, |_| self.sys.bureau() || en_route());
+            }
+            if !self.sys.bureau() && !en_route()
+                && let Err(e) = self.sys.ouvrir_bureau(essai) {
+                    self.poser(|v| v.erreur = e);
+                }
+        }
+        self.jusqua(ATTENTE_RETOUR, |_| self.sys.bureau()) || (en_route() && self.jusqua(ATTENTE_LENTE, |_| self.sys.bureau()))
     }
 
     /// « Rester » : plus de retour automatique, et Control a retrouvé son utilisateur.
@@ -574,7 +620,13 @@ fn apres_l_arret(m: &Moteur, relancer: impl FnOnce() -> bool) {
         return;
     }
     m.poser(|v| v.phase = Phase::Reprise);
-    m.retablir();
+    // plus personne d'autre pour le faire : on insiste, dix minutes environ
+    for _ in 0..20 {
+        if m.retablir() {
+            return;
+        }
+        m.sys.attendre(Duration::from_secs(15));
+    }
 }
 
 /// `Control.exe --veilleur <pid>` : endormi jusqu'à la fin de Control, ou au retour du bureau.
@@ -819,6 +871,12 @@ pub struct FauxEtat {
     pub copie: bool,
     /// ouvertures du bureau sans effet avant que la barre revienne
     pub echecs: u32,
+    /// l'ancien Explorateur est resté ouvert sans barre
+    pub ancien: bool,
+    /// Windows relance le bureau quand on arrête l'ancien
+    pub windows_relance: bool,
+    /// un Explorateur semble s'ouvrir, sans montrer sa barre
+    pub en_route: bool,
     pub libre: u64,
     pub demarrage: i64,
     pub journal: Vec<String>,
@@ -827,11 +885,20 @@ pub struct FauxEtat {
     pub pendant: Option<Box<dyn FnMut(Duration) + Send>>,
 }
 
+impl FauxEtat {
+    fn venir(&mut self) {
+        match self.echecs.checked_sub(1) {
+            Some(n) => self.echecs = n,
+            None => self.bureau = true,
+        }
+    }
+}
+
 const GO: u64 = 1 << 30;
 
 impl Faux {
     fn new(fichier: PathBuf, programmes: Vec<Programme>) -> Self {
-        Faux { m: Mutex::new(FauxEtat { programmes, bureau: true, libre: 21 * GO, ..Default::default() }), fichier }
+        Faux { m: Mutex::new(FauxEtat { programmes, bureau: true, windows_relance: true, libre: 21 * GO, ..Default::default() }), fichier }
     }
 
     /// Un PC inventé, pour les captures.
@@ -897,16 +964,36 @@ impl Systeme for Faux {
     fn fermer_bureau(&self) {
         self.noter("ferme le bureau".into());
         let mut e = self.e();
-        e.bureau = false;
+        (e.bureau, e.ancien) = (false, true);
         e.libre += 640 << 20;
+    }
+    fn processus_bureau(&self) -> Option<Ancien> {
+        self.e().bureau.then_some(Ancien { pid: 7, cree: 70 })
+    }
+    fn finir_ancien(&self, _: Option<Ancien>, _: bool) -> bool {
+        let mut e = self.e();
+        if e.bureau || !std::mem::take(&mut e.ancien) {
+            return false;
+        }
+        e.en_route = false;
+        e.journal.push("arrête l'ancien".into());
+        if e.windows_relance {
+            e.venir();
+        }
+        true
+    }
+    fn bureau_en_route(&self, _: Option<Ancien>) -> bool {
+        self.e().en_route
     }
     fn ouvrir_bureau(&self, essai: u32) -> Result<(), String> {
         let mut e = self.e();
-        e.journal.push(format!("ouvre le bureau {essai}"));
-        match e.echecs.checked_sub(1) {
-            Some(n) => e.echecs = n,
-            None => e.bureau = true,
+        // comme le vrai : tant que l'ancien est là, un nouvel Explorateur n'ouvre qu'un dossier
+        if e.ancien {
+            e.journal.push("ouvre un dossier".into());
+            return Ok(());
         }
+        e.journal.push(format!("ouvre le bureau {essai}"));
+        e.venir();
         Ok(())
     }
     fn veiller(&self) {
