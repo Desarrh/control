@@ -7,14 +7,17 @@ use super::{capteurs, etw, jeux, ping};
 use std::cell::RefCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_CLI: u32 = WM_APP + 1;
+/// HUD visible : deux fois par seconde.
 const TICK_MS: u32 = 500;
+/// Fenêtre tout juste passée devant : elle peut devenir un jeu en plein écran.
+const GUET: Duration = Duration::from_secs(10);
 const MARGE: i32 = 12;
 
 // Couleurs GDI (0x00BBGGRR), palette sombre « bleu nuit » du socle.
@@ -32,8 +35,6 @@ static FPS: AtomicU32 = AtomicU32::new(0);
 static SOURCE_GPU: Mutex<&'static str> = Mutex::new("");
 /// Jeux et exclusions venus des fiches par jeu (ajoutés à ceux des réglages, jamais enregistrés).
 static FICHES: Mutex<(Vec<String>, Vec<String>)> = Mutex::new((Vec::new(), Vec::new()));
-/// Le HUD est visible et affiche le ping : le thread de ping ne travaille que dans ce cas.
-static PING_ACTIF: AtomicBool = AtomicBool::new(false);
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -53,6 +54,10 @@ struct App {
     force: Option<bool>,
     force_pid: u32,
     visible: bool,
+    /// période de la minuterie en cours (0 : aucune)
+    periode: u32,
+    /// le premier plan a changé
+    depuis: Instant,
     cible: Option<jeux::Premier>,
     lignes: Vec<(String, String, u32)>,
     police: HFONT,
@@ -93,6 +98,7 @@ pub fn fiches(jeux: Vec<String>, exclus: Vec<String>) {
     if let Ok(mut g) = FICHES.lock() {
         *g = (jeux, exclus);
     }
+    commander(RELIRE);
 }
 
 const BASCULER: usize = 1;
@@ -100,14 +106,18 @@ const AFFICHER: usize = 2;
 const MASQUER: usize = 3;
 const QUITTER: usize = 4;
 pub const AUTO: usize = 5;
+/// réglages ou fiches changés
+pub const RELIRE: usize = 6;
+/// une autre fenêtre est passée devant
+pub const PREMIER: usize = 7;
 
-/// Commande postée à la fenêtre de contrôle (sans effet si le thread ne tourne pas).
 /// Un jeu au premier plan, d'après les réglages `r`, les fiches et la bibliothèque d'Ultimate.
 pub fn en_jeu(r: &Reglages) -> bool {
     let (fj, fe) = FICHES.lock().map(|g| g.clone()).unwrap_or_default();
     jeux::plein_ecran_exclusif() || jeux::premier_plan().is_some_and(|p| jeux::est_jeu(&p, &jeux::bibliotheque(), &fusion(&r.jeux, &fj), &fusion(&r.exclus, &fe), r.plein_ecran))
 }
 
+/// Commande postée à la fenêtre de contrôle (sans effet si le thread ne tourne pas).
 pub fn commander(code: usize) {
     let c = CTRL.load(Ordering::Relaxed) as HWND;
     if !c.is_null() {
@@ -142,8 +152,8 @@ fn fusion(a: &[String], b: &[String]) -> Vec<String> {
 fn boucle() {
     let r: Reglages = crate::stockage::charger("hud");
     ping::regler_hote(&r.hote_ping);
-    etw::demarrer();
-    ping::demarrer(|| PING_ACTIF.load(Ordering::Relaxed));
+    etw::arreter(); // écoute laissée ouverte par un plantage
+    ping::demarrer();
     let (ctrl, overlay) = unsafe { creer_fenetres() };
     let mut app = App {
         overlay,
@@ -156,6 +166,8 @@ fn boucle() {
         force: None,
         force_pid: 0,
         visible: false,
+        periode: 0,
+        depuis: Instant::now(),
         cible: None,
         lignes: Vec::new(),
         police: std::ptr::null_mut(),
@@ -166,7 +178,6 @@ fn boucle() {
     APPLI.with(|a| *a.borrow_mut() = Some(app));
     CTRL.store(ctrl as isize, Ordering::Relaxed);
     unsafe {
-        SetTimer(ctrl, 1, TICK_MS, None);
         tick();
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
@@ -226,6 +237,22 @@ fn go(o: u64) -> String {
     fmt1(o as f64 / (1u64 << 30) as f64)
 }
 
+/// Période de la minuterie (0 : aucune, un événement suffit). Masqué, le HUD ne surveille que ce qui
+/// ne s'annonce pas : une fenêtre qui passe en plein écran, un plein écran exclusif qui se finit.
+fn periode(visible: bool, voulu: bool, impose: bool, plein_ecran: bool, depuis: Duration) -> u32 {
+    if visible {
+        TICK_MS
+    } else if voulu {
+        2000
+    } else if impose || !plein_ecran {
+        0
+    } else if depuis < GUET {
+        1000
+    } else {
+        5000
+    }
+}
+
 fn tick() {
     avec(|a| {
         // Réglages modifiés (onglet du Centre ou à la main) : rechargés à chaud.
@@ -245,9 +272,21 @@ fn tick() {
             a.force = None;
         }
         let auto = premier.as_ref().is_some_and(|p| jeux::est_jeu(p, &a.dossiers, &a.jeux, &a.exclus, a.r.plein_ecran));
-        a.visible = a.force.or(a.base).unwrap_or(auto) && !jeux::plein_ecran_exclusif();
+        let voulu = a.force.or(a.base).unwrap_or(auto);
+        a.visible = voulu && !jeux::plein_ecran_exclusif();
+        if premier.as_ref().map(|p| p.hwnd) != a.cible.as_ref().map(|p| p.hwnd) {
+            a.depuis = Instant::now();
+        }
         a.cible = premier;
-        PING_ACTIF.store(a.visible && a.r.elements.ping, Ordering::Relaxed);
+        let p = periode(a.visible, voulu, a.force.or(a.base).is_some(), a.r.plein_ecran, a.depuis.elapsed());
+        if p != a.periode {
+            a.periode = p;
+            let h = CTRL.load(Ordering::Relaxed) as HWND;
+            // (à un cinquième près quand rien ne presse : Windows groupe les réveils)
+            unsafe { if p == 0 { KillTimer(h, 1) } else { SetCoalescableTimer(h, 1, p, None, if a.visible { 0 } else { p / 5 }) as i32 } };
+        }
+        ping::activer(a.visible && a.r.elements.ping);
+        etw::ecouter(a.visible && (a.r.elements.images || a.r.elements.temps_image));
         if a.visible {
             mesurer(a);
             unsafe { placer(a) };
@@ -421,12 +460,16 @@ unsafe fn dessiner(a: &App, hwnd: HWND) {
 
 fn commande(code: usize) {
     avec(|a| {
-        if code == BASCULER {
-            a.force = Some(!a.visible);
-            a.force_pid = a.cible.as_ref().map_or(0, |c| c.pid);
-        } else {
-            a.force = None;
-            a.base = match code { AFFICHER => Some(true), MASQUER => Some(false), _ => None };
+        match code {
+            BASCULER => {
+                a.force = Some(!a.visible);
+                a.force_pid = jeux::premier_plan().map_or(0, |c| c.pid);
+            }
+            RELIRE | PREMIER => {}
+            _ => {
+                a.force = None;
+                a.base = match code { AFFICHER => Some(true), MASQUER => Some(false), _ => None };
+            }
         }
     });
     tick();
@@ -481,6 +524,18 @@ mod tests {
     fn nombres() {
         assert_eq!((decimale(2.25, true).as_str(), decimale(2.25, false).as_str()), ("2,2", "2.2"));
         assert_eq!(go(1 << 30), "1,0");
+    }
+
+    /// Masqué, plus de réveil deux fois par seconde : aucun, ou un toutes les 5 s si n'importe
+    /// quelle fenêtre peut devenir un jeu en passant en plein écran.
+    #[test]
+    fn minuterie_seulement_si_utile() {
+        let s = Duration::from_secs;
+        assert_eq!(periode(true, true, false, true, s(100)), 500);
+        assert_eq!(periode(false, true, false, true, s(100)), 2000, "plein écran exclusif");
+        assert_eq!(periode(false, false, true, true, s(0)), 0, "masqué par l'utilisateur");
+        assert_eq!(periode(false, false, false, false, s(0)), 0, "jeux connus seulement");
+        assert_eq!((periode(false, false, false, true, s(3)), periode(false, false, false, true, s(30))), (1000, 5000));
     }
 
     #[test]

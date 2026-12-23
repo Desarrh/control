@@ -37,6 +37,8 @@ pub enum Event {
     Led,
     /// une lecture des batteries est arrivée
     Batteries,
+    /// le fil du son a une lecture (faux), ou le vumètre a bougé (vrai)
+    Son(bool),
     /// écrans : liste, entrée ou réponse du DDC/CI
     Ecrans,
     /// session verrouillée (vrai) ou déverrouillée
@@ -205,22 +207,28 @@ fn dessiner_icone(px: u32, p: u32) -> Option<image::RgbaImage> {
     Some(img)
 }
 
-/// Icône à montrer maintenant : celle de l'exe, ou la même avec son point.
+/// Icône à montrer maintenant : celle de l'exe, ou la même avec son point. Chacune est faite une
+/// fois par taille, puis gardée.
 fn icone_actuelle() -> HICON {
-    static FAITE: AtomicIsize = AtomicIsize::new(0);
+    static FAITES: Mutex<Vec<((u32, u32), isize)>> = Mutex::new(Vec::new());
     let p = PASTILLE.load(Ordering::Relaxed);
     unsafe {
         let mut h = std::ptr::null_mut();
-        if p != Pastille::Aucune as u32 && let Some(img) = dessiner_icone(GetSystemMetrics(SM_CXSMICON).max(16) as u32, p) {
-            let (w, px) = (img.width() as i32, img.as_raw());
-            let bgra: Vec<u8> = px.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-            let masque = vec![0u8; (w as usize).div_ceil(16) * 2 * w as usize];
-            h = CreateIcon(std::ptr::null_mut(), w, w, 1, 32, masque.as_ptr(), bgra.as_ptr());
-        }
-        // Windows copie l'icône : la précédente peut partir
-        let avant = FAITE.swap(h as isize, Ordering::Relaxed);
-        if avant != 0 {
-            DestroyIcon(avant as HICON);
+        if p != Pastille::Aucune as u32 {
+            let cle = (GetSystemMetrics(SM_CXSMICON).max(16) as u32, p);
+            let mut faites = FAITES.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, i)) = faites.iter().find(|(c, _)| *c == cle) {
+                return *i as HICON;
+            }
+            if let Some(img) = dessiner_icone(cle.0, p) {
+                let (w, px) = (img.width() as i32, img.as_raw());
+                let bgra: Vec<u8> = px.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+                let masque = vec![0u8; (w as usize).div_ceil(16) * 2 * w as usize];
+                h = CreateIcon(std::ptr::null_mut(), w, w, 1, 32, masque.as_ptr(), bgra.as_ptr());
+                if !h.is_null() {
+                    faites.push((cle, h as isize));
+                }
+            }
         }
         if h.is_null() {
             h = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
@@ -305,6 +313,22 @@ fn parler(bas: bool) {
     }
 }
 
+/// Un mouvement de souris écouté seulement pour le bouton « parler » : la suite est lue par paquets,
+/// toutes les 8 ms au plus tôt, au lieu d'un réveil par mouvement (1000 par seconde en jeu).
+fn suite_souris(hwnd: HWND) {
+    if ECOUTE_MOLETTE.load(Ordering::Relaxed) || !vk_souris(PARLER_VK.load(Ordering::Relaxed)) {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(8));
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut m, hwnd, WM_INPUT, WM_INPUT, PM_REMOVE) != 0 {
+            entree_brute(hwnd, m.lParam);
+            DefWindowProcW(hwnd, m.message, m.wParam, m.lParam);
+        }
+    }
+}
+
 fn entree_brute(hwnd: HWND, lp: LPARAM) {
     unsafe {
         let mut ri: RAWINPUT = std::mem::zeroed();
@@ -357,6 +381,7 @@ unsafe extern "system" fn premier_plan(_h: HWINEVENTHOOK, _ev: u32, hwnd: HWND, 
     if pid == 0 {
         return;
     }
+    crate::hud::overlay::commander(crate::hud::overlay::PREMIER);
     if let Some(exe) = exe_of(pid) {
         send(Event::PremierPlan(pid, exe, hwnd as isize));
     }
@@ -379,7 +404,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_INPUT => {
             entree_brute(hwnd, lp);
-            unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+            let r = unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+            suite_souris(hwnd);
+            r
         }
         WM_HOTKEY => {
             let i = wp;

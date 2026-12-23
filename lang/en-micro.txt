@@ -21,3 +21,4 @@ Bas droite = Bottom right
 Quand le micro est coupé, il est rétabli tant que tu tiens cette touche (ex. Souris5, F13, VerrMaj). Laisse vide pour désactiver. = While the mic is muted, it comes back on for as long as you hold this key (e.g. Mouse5, F13, CapsLock). Leave empty to turn it off.
 Touche = Key
 Touche inconnue = Unknown key
+Micro introuvable = Microphone not found

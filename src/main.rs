@@ -321,6 +321,7 @@ impl Runner {
         let Some(g) = &self.gfx else { return };
         if let Some(a) = self.app.as_mut() {
             a.visible = true;
+            a.en_mini = mini;
             a.on_show();
         }
         let debut = Instant::now();
@@ -601,6 +602,13 @@ impl ApplicationHandler<UserEvent> for Runner {
                     }
                     // le fil des LED a du nouveau (liste, connexion) : juste redessiner
                     tray::Event::Led => None,
+                    tray::Event::Son(true) => {
+                        if a.vumetre() {
+                            self.redraw();
+                        }
+                        return;
+                    }
+                    tray::Event::Son(false) => a.son.lecture(),
                     // lecture des batteries arrivée (reprise dans `tick`)
                     tray::Event::Batteries => None,
                     tray::Event::Ecrans => {
@@ -620,15 +628,12 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
             UserEvent::Veille(s) => {
                 let t = match s {
-                    son::veille::Signal::NouvelleSession => {
-                        a.son.rafraichir();
-                        None
-                    }
+                    son::veille::Signal::NouvelleSession => a.son.signal(false),
                     son::veille::Signal::Peripheriques => {
                         // un casque Bluetooth vient peut-être d'arriver ou de partir
                         batteries::reveiller();
                         a.micro.peripheriques();
-                        a.son.peripheriques()
+                        a.son.signal(true)
                     }
                     son::veille::Signal::General(v, muet) => {
                         if a.son.general_change(v, muet) {

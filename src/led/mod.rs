@@ -184,6 +184,11 @@ impl Module {
         Voulu { tout: e.map(|e| e.demande(self.r.couleur)), appareils, secours: self.r.couleur, tailles: self.r.tailles.clone(), sombre: 0 }
     }
 
+    /// Au moins un appareil trouvé.
+    pub fn presente(&self) -> bool {
+        !self.etat().appareils.is_empty()
+    }
+
     pub fn allumees(&self) -> bool {
         self.effectif().0 != Some(Effet::Eteint)
     }

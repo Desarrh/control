@@ -60,6 +60,23 @@ pub trait Audio {
     fn cretes(&self) -> (f32, Vec<(String, f32)>);
     /// la sortie par défaut a changé : oublier les objets en cache
     fn oublier(&self) {}
+    // --- son lu sur un autre fil (`fil::Fil`) ; sans effet quand la lecture est directe
+    /// Demande une lecture fraîche : son numéro, atteint par `lu` quand elle est là.
+    fn relire(&self) -> Option<u64> {
+        None
+    }
+    fn lu(&self) -> u64 {
+        0
+    }
+    fn attendre(&self, _n: u64, _d: std::time::Duration) {}
+    /// volume général changé ailleurs
+    fn general_vu(&self, _v: f32, _muet: bool) {}
+    /// Vumètre à l'écran ? Vrai si ses mouvements sont annoncés (sinon : à redessiner régulièrement).
+    fn vumetre(&self, _oui: bool) -> bool {
+        false
+    }
+    /// attend que tout ce qui est demandé soit fait
+    fn finir(&self) {}
 }
 
 /// Clé d'app à partir du chemin de l'exe.
@@ -72,21 +89,22 @@ pub fn cle(exe: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // Faux : état en mémoire, aucun appel système.
 
-#[derive(Default)]
-pub struct EtatFaux {
+/// Ce qu'on sait du son : l'état du faux, et la copie que lit l'interface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Etat {
     pub sessions: Vec<Session>,
     pub general: f32,
     pub muet: bool,
     pub sorties: Vec<Sortie>,
 }
 
-pub struct Faux(pub Mutex<EtatFaux>);
+pub struct Faux(pub Mutex<Etat>);
 
 impl Faux {
     /// Jeu d'essai : deux sorties, quatre apps.
     pub fn demo() -> Self {
         let s = |app: &str, nom: &str, v: f32, active: bool| Session { app: app.into(), nom: nom.into(), volume: v, active, ..Default::default() };
-        Faux(Mutex::new(EtatFaux {
+        Faux(Mutex::new(Etat {
             sessions: vec![
                 s("discord", "Chat", 1.0, true),
                 s("valorant", "Star Racer", 0.9, true),
@@ -104,11 +122,33 @@ impl Faux {
 
     /// Son de Windows indisponible : rien à montrer, plutôt qu'un jeu d'essai.
     pub fn vide() -> Self {
-        Faux(Mutex::new(EtatFaux::default()))
+        Faux(Mutex::new(Etat::default()))
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut EtatFaux) -> T) -> T {
+    fn with<T>(&self, f: impl FnOnce(&mut Etat) -> T) -> T {
         f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl Etat {
+    fn session(&mut self, app: &str) -> Result<&mut Session, String> {
+        self.sessions.iter_mut().find(|s| s.app == app).ok_or_else(|| format!("app introuvable : {app}"))
+    }
+    pub fn set_volume(&mut self, app: &str, v: f32) -> Result<(), String> {
+        self.session(app).map(|s| s.volume = v.clamp(0.0, 1.0))
+    }
+    pub fn set_muet(&mut self, app: &str, m: bool) -> Result<(), String> {
+        self.session(app).map(|s| s.muet = m)
+    }
+    pub fn set_sortie(&mut self, id: &str) -> Result<(), String> {
+        if !self.sorties.iter().any(|s| s.id == id) {
+            return Err(format!("sortie introuvable : {id}"));
+        }
+        self.sorties.iter_mut().for_each(|s| s.defaut = s.id == id);
+        Ok(())
+    }
+    pub fn set_sortie_app(&mut self, app: &str, id: Option<&str>) -> Result<(), String> {
+        self.session(app).map(|s| s.sortie = id.map(String::from))
     }
 }
 
@@ -117,22 +157,10 @@ impl Audio for Faux {
         Ok(self.with(|e| e.sessions.clone()))
     }
     fn set_volume(&self, app: &str, v: f32) -> Result<(), String> {
-        self.with(|e| match e.sessions.iter_mut().find(|s| s.app == app) {
-            Some(s) => {
-                let _: () = s.volume = v.clamp(0.0, 1.0);
-                Ok(())
-            },
-            None => Err(format!("app introuvable : {app}")),
-        })
+        self.with(|e| e.set_volume(app, v))
     }
     fn set_muet(&self, app: &str, m: bool) -> Result<(), String> {
-        self.with(|e| match e.sessions.iter_mut().find(|s| s.app == app) {
-            Some(s) => {
-                let _: () = s.muet = m;
-                Ok(())
-            },
-            None => Err(format!("app introuvable : {app}")),
-        })
+        self.with(|e| e.set_muet(app, m))
     }
     fn general(&self) -> Result<(f32, bool), String> {
         Ok(self.with(|e| (e.general, e.muet)))
@@ -149,22 +177,10 @@ impl Audio for Faux {
         Ok(self.with(|e| e.sorties.clone()))
     }
     fn set_sortie(&self, id: &str) -> Result<(), String> {
-        self.with(|e| {
-            if !e.sorties.iter().any(|s| s.id == id) {
-                return Err(format!("sortie introuvable : {id}"));
-            }
-            for s in &mut e.sorties {
-                s.defaut = s.id == id;
-            }
-            Ok(())
-        })
+        self.with(|e| e.set_sortie(id))
     }
     fn set_sortie_app(&self, app: &str, id: Option<&str>) -> Result<(), String> {
-        self.with(|e| {
-            let s = e.sessions.iter_mut().find(|s| s.app == app).ok_or_else(|| format!("app introuvable : {app}"))?;
-            s.sortie = id.map(String::from);
-            Ok(())
-        })
+        self.with(|e| e.set_sortie_app(app, id))
     }
     fn cretes(&self) -> (f32, Vec<(String, f32)>) {
         self.with(|e| (0.6, e.sessions.iter().map(|s| (s.app.clone(), if s.active { 0.5 } else { 0.0 })).collect()))
@@ -172,7 +188,7 @@ impl Audio for Faux {
 }
 
 // ---------------------------------------------------------------------------------------------
-// WASAPI (Core Audio). Les objets COM restent sur le thread qui les crée (le thread principal).
+// WASAPI (Core Audio). Les objets COM restent sur le fil qui les crée (`fil::Fil`, ou la commande).
 
 pub mod wasapi {
     use super::{Audio, Session, Sortie, cle};
@@ -195,6 +211,11 @@ pub mod wasapi {
             return Err(format!("CoInitializeEx : {hr}"));
         }
         Ok(())
+    }
+
+    /// Signe nos changements du volume général : la veille ne nous les renvoie pas.
+    pub fn contexte() -> GUID {
+        GUID::from_u128(0x5e1b_7c1e_9a40_4d0e_8f25_0000_0000_0000 | std::process::id() as u128)
     }
 
     pub fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
@@ -438,12 +459,12 @@ pub mod wasapi {
         fn set_general(&self, v: f32) -> Result<(), String> {
             let v = v.clamp(0.0, 1.0);
             let e = self.endpoint().map_err(|e| e.to_string())?;
-            unsafe { e.SetMasterVolumeLevelScalar(v, std::ptr::null()).map_err(|e| e.to_string()) }
+            unsafe { e.SetMasterVolumeLevelScalar(v, &contexte()).map_err(|e| e.to_string()) }
         }
 
         fn set_general_muet(&self, m: bool) -> Result<(), String> {
             let e = self.endpoint().map_err(|e| e.to_string())?;
-            unsafe { e.SetMute(m, std::ptr::null()).map_err(|e| e.to_string()) }
+            unsafe { e.SetMute(m, &contexte()).map_err(|e| e.to_string()) }
         }
 
         fn sorties(&self) -> Result<Vec<Sortie>, String> {

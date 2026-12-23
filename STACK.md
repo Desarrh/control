@@ -137,6 +137,16 @@ Mesures (release, mode test invisible, 10/12/2026) :
 
 Sans le nom d'utilisateur Windows, que Rust laisse sinon dans l'exe : `RUSTFLAGS="--remap-path-prefix=%USERPROFILE%\.cargo=cargo --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=<dossier des applis>=copper"`, puis `cargo build --release --locked` sans `.cargo\config.toml`. À vérifier avant de publier : le nom ne doit plus apparaître dans l'exe.
 
+### Scènes à soi, son sur son fil (v0.19.0)
+
+- **Scènes** : créer, renommer, supprimer (`scenes.json` : `supprimees` garde les identifiants des scènes livrées retirées, sinon `completer` les remettrait), « Prendre l'état actuel » (`App::prendre_etat`), un raccourci global par scène (`Scene::raccourci`, enregistré à la suite des 16 actions).
+- **Scène Jeu automatique** (`jeu_auto`, éteinte par défaut) : lancée par un jeu à fiche, finie avec lui ; terminée à la main, elle ne revient pas avant la partie suivante.
+- **Fiches** : `hdr` et `sortie`. L'état d'avant est partagé avec la scène (`scenes::Avant`) : le dernier des deux à finir le rend.
+- **Micro** : niveau par micro (`Micros::regler`). **Mini-panneau** : micro et scènes en une rangée. **Accueil** : molette sur les deux grands curseurs.
+- **Son** (`src/son/fil.rs`) : un fil possède Wasapi et garde une copie de l'état ; l'interface lit la copie et n'attend jamais. Relecture au signal de Windows, vumètre seulement s'il bouge.
+- **Au repos** : HUD sans minuterie quand il est masqué, ETW et ping seulement quand ils sont montrés ; `etat.json` écrit 1 s après le dernier geste (tout de suite après une commande) ; icône et infobulle refaites au plus dix fois par seconde.
+- **Exe** : `lto = "fat"`, `codegen-units = 1` (10 % de moins, aussi rapide). Socle 0.8.2 : polices de Windows partagées au lieu d'être copiées. `Habillage::liberer` n'est pas appelé : le fond clignoterait à l'ouverture du panneau.
+
 ### Rien ne reste sombre, coupé ou trop fort (v0.18.0)
 
 - **Rétroéclairage d'origine** (`src/ecran/retro.rs`) : noté dans `garde.json` avant la première baisse, par écran, gardé tant qu'il n'est pas remis ; un écran endormi ou débranché est repris quand il répond. Le bouton de luminosité de l'écran, tourné pendant que Control ne baisse rien, devient la nouvelle origine.

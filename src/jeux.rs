@@ -35,11 +35,26 @@ pub struct Fiche {
     pub hud: Hud,
     /// LED au premier plan : `off`, `#RRGGBB`, `mode:<nom>` ; vide = ne rien changer
     pub led: String,
+    /// HDR pendant le jeu (None : ne rien changer)
+    pub hdr: Option<bool>,
+    /// sortie audio pendant le jeu (nom), vide = ne rien changer
+    pub sortie: String,
+}
+
+impl Fiche {
+    /// Un jeu, pas une appli où le HUD ne doit jamais se montrer.
+    pub fn jeu(&self) -> bool {
+        self.hud != Hud::Jamais
+    }
+
+    fn change_le_pc(&self) -> bool {
+        !self.affichage.is_empty() || !self.energie.is_empty() || self.hdr.is_some() || !self.sortie.is_empty()
+    }
 }
 
 impl Default for Fiche {
     fn default() -> Self {
-        Fiche { exe: String::new(), ecran: Action::Garder, plein_ecran: false, son: String::new(), affichage: String::new(), energie: String::new(), hud: Hud::Auto, led: String::new() }
+        Fiche { exe: String::new(), ecran: Action::Garder, plein_ecran: false, son: String::new(), affichage: String::new(), energie: String::new(), hud: Hud::Auto, led: String::new(), hdr: None, sortie: String::new() }
     }
 }
 
@@ -60,13 +75,12 @@ pub struct Derive {
     pub hud_exclus: Vec<String>,
 }
 
-/// Un jeu au premier plan dont la fiche change l'affichage ou l'alimentation.
+/// Un jeu dont la fiche change le PC jusqu'à sa fermeture.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnCours {
     pub pid: u32,
-    pub exe: String,
-    pub affichage: bool,
-    pub energie: bool,
+    /// sa fiche au moment du lancement
+    pub fiche: Fiche,
 }
 
 pub struct Module {
@@ -140,8 +154,8 @@ impl Module {
         d
     }
 
-    /// Un exe passe au premier plan : la fiche à appliquer pour l'affichage et l'alimentation,
-    /// si elle en demande et si ce jeu n'est pas déjà en cours.
+    /// Un exe passe au premier plan : la fiche à appliquer (affichage, alimentation, HDR, sortie), si
+    /// elle en demande et si ce jeu n'est pas déjà en cours.
     pub fn premier_plan(&mut self, pid: u32, exe: &str) -> Option<Fiche> {
         let k = cle(exe);
         if !matches!(k.as_str(), "centre" | "control" | "explorer" | "shellexperiencehost" | "searchhost" | "startmenuexperiencehost") {
@@ -150,8 +164,8 @@ impl Module {
         if self.en_cours.iter().any(|e| e.pid == pid) {
             return None;
         }
-        let f = self.r.fiches.iter().find(|f| f.exe == k && (!f.affichage.is_empty() || !f.energie.is_empty()))?.clone();
-        self.en_cours.push(EnCours { pid, exe: k, affichage: !f.affichage.is_empty(), energie: !f.energie.is_empty() });
+        let f = self.r.fiches.iter().find(|f| f.exe == k && f.change_le_pc())?.clone();
+        self.en_cours.push(EnCours { pid, fiche: f.clone() });
         Some(f)
     }
 
@@ -173,10 +187,9 @@ impl Module {
         Some(self.en_cours.remove(i))
     }
 
-    /// Fiche d'un jeu encore en cours qui demande l'affichage (`true`) ou l'alimentation.
-    pub fn autre(&self, affichage: bool) -> Option<&Fiche> {
-        let e = self.en_cours.iter().rev().find(|e| if affichage { e.affichage } else { e.energie })?;
-        self.r.fiches.iter().find(|f| f.exe == e.exe)
+    /// Ce qu'un jeu encore en cours demande (le dernier lancé d'abord).
+    pub fn demande<T>(&self, quoi: impl Fn(&Fiche) -> Option<T>) -> Option<T> {
+        self.en_cours.iter().rev().find_map(|e| quoi(&e.fiche))
     }
 
     pub fn flush(&mut self) {
@@ -187,7 +200,7 @@ impl Module {
     }
 
     /// Édition des fiches. Renvoie vrai si une fiche a changé (il faut redistribuer).
-    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, niveaux: &[String], modes: &[String], plans: &[String]) -> bool {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &crate::scenes::Choix, modes: &[String]) -> bool {
         let mut sale = false;
         let mut suppr = None;
         for (i, f) in self.r.fiches.iter_mut().enumerate() {
@@ -210,10 +223,10 @@ impl Module {
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_id_salt(("f-ecran", i)).width(220.0).selected_text(crate::scenes::action_nom(&f.ecran)).show_ui(ui, |ui| {
                             let mut choix = vec![Action::Garder, Action::Couper, Action::Eclairer];
-                            choix.extend(niveaux.iter().map(|n| Action::Niveau(n.clone())));
-                            for c in choix {
-                                let n = crate::scenes::action_nom(&c);
-                                sale |= ui.selectable_value(&mut f.ecran, c, n).changed();
+                            choix.extend(c.niveaux.iter().map(|n| Action::Niveau(n.clone())));
+                            for x in choix {
+                                let n = crate::scenes::action_nom(&x);
+                                sale |= ui.selectable_value(&mut f.ecran, x, n).changed();
                             }
                         });
                         sale |= ui.checkbox(&mut f.plein_ecran, tr!("plein écran seul")).changed();
@@ -229,7 +242,9 @@ impl Module {
                     }
                     ui.end_row();
                     sale |= crate::scenes::choix_texte(ui, pal, tr!("Résolution"), egui::IdSalt::new(("f-mode", i)), &mut f.affichage, modes);
-                    sale |= crate::scenes::choix_texte(ui, pal, tr!("Alimentation"), egui::IdSalt::new(("f-plan", i)), &mut f.energie, plans);
+                    sale |= crate::scenes::champ_hdr(ui, pal, egui::IdSalt::new(("f-hdr", i)), &mut f.hdr, c);
+                    sale |= crate::scenes::champ_sortie(ui, pal, egui::IdSalt::new(("f-sortie", i)), &mut f.sortie, c);
+                    sale |= crate::scenes::choix_texte(ui, pal, tr!("Alimentation"), egui::IdSalt::new(("f-plan", i)), &mut f.energie, &c.plans);
                     sale |= crate::scenes::champ_led(ui, pal, &mut f.led);
                     ui.end_row();
                     ui.label(egui::RichText::new(tr!("HUD")).color(pal.muted));
@@ -294,6 +309,6 @@ mod tests {
         assert!(j.premier_plan(10, r"C:\Riot\VALORANT.exe").is_none(), "déjà en cours");
         assert!(j.premier_plan(11, r"C:\x\notepad.exe").is_none());
         assert!(j.fin(11).is_none());
-        assert_eq!(j.fin(10).map(|e| e.affichage), Some(true));
+        assert_eq!(j.fin(10).map(|e| e.fiche.affichage), Some("1920x1080@240".into()));
     }
 }

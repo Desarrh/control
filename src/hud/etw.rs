@@ -9,7 +9,7 @@
 use super::images::{self, Images};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::Diagnostics::Etw::*;
 use windows_sys::core::GUID;
@@ -86,8 +86,30 @@ pub fn arreter() {
     unsafe { ControlTraceW(CONTROLTRACE_HANDLE { Value: 0 }, n.as_ptr(), &mut p.p, EVENT_TRACE_CONTROL_STOP) };
 }
 
+/// Écoute ouverte seulement quand le HUD montre les images par seconde : fermée, plus aucune image
+/// du bureau, du navigateur ou d'une vidéo ne passe par Control. Un refus de Windows (droits) est
+/// retenu jusqu'à la fermeture.
+pub fn ecouter(oui: bool) {
+    static OUVERTE: AtomicBool = AtomicBool::new(false);
+    if oui == OUVERTE.load(Ordering::Relaxed) || (oui && ETAT.load(Ordering::Relaxed) >= 2) {
+        return;
+    }
+    OUVERTE.store(oui, Ordering::Relaxed);
+    if oui {
+        demarrer();
+    } else {
+        arreter();
+        if ETAT.load(Ordering::Relaxed) == 1 {
+            ETAT.store(0, Ordering::Relaxed);
+        }
+        if let Ok(mut g) = PRESENTS.lock() {
+            *g = None;
+        }
+    }
+}
+
 /// Lance la session et son thread de lecture. Ne bloque pas.
-pub fn demarrer() {
+fn demarrer() {
     std::thread::Builder::new()
         .name("etw".into())
         .spawn(|| {

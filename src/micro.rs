@@ -14,12 +14,16 @@ pub struct Micro {
     pub id: String,
     pub nom: String,
     pub coupe: bool,
+    /// 0 à 1
+    pub niveau: f32,
 }
 
 pub trait Micros {
     fn liste(&mut self) -> Result<Vec<Micro>, String>;
     /// coupe ou rétablit tous les micros actifs, sauf ceux de `sauf` (identifiants)
     fn couper(&mut self, c: bool, sauf: &[String]) -> Result<(), String>;
+    /// niveau d'un micro, 0 à 1
+    fn regler(&mut self, id: &str, v: f32) -> Result<(), String>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -29,7 +33,7 @@ pub struct Faux(Vec<Micro>);
 
 impl Faux {
     pub fn new(noms: &[&str]) -> Self {
-        Faux(noms.iter().map(|n| Micro { id: n.to_lowercase(), nom: n.to_string(), coupe: false }).collect())
+        Faux(noms.iter().map(|n| Micro { id: n.to_lowercase(), nom: n.to_string(), coupe: false, niveau: 0.8 }).collect())
     }
 }
 
@@ -39,6 +43,10 @@ impl Micros for Faux {
     }
     fn couper(&mut self, c: bool, sauf: &[String]) -> Result<(), String> {
         self.0.iter_mut().filter(|m| !sauf.contains(&m.id)).for_each(|m| m.coupe = c);
+        Ok(())
+    }
+    fn regler(&mut self, id: &str, v: f32) -> Result<(), String> {
+        self.0.iter_mut().filter(|m| m.id == id).for_each(|m| m.niveau = v);
         Ok(())
     }
 }
@@ -94,7 +102,7 @@ mod win {
                 .iter()
                 .filter_map(|d| unsafe {
                     let v: IAudioEndpointVolume = d.Activate(CLSCTX_ALL, None).ok()?;
-                    Some(Micro { id: d.GetId().map(texte).ok()?, nom: nom(d).unwrap_or_default(), coupe: v.GetMute().ok()?.as_bool() })
+                    Some(Micro { id: d.GetId().map(texte).ok()?, nom: nom(d).unwrap_or_default(), coupe: v.GetMute().ok()?.as_bool(), niveau: v.GetMasterVolumeLevelScalar().unwrap_or(1.0) })
                 })
                 .collect())
         }
@@ -110,6 +118,10 @@ mod win {
                 }
             }
             err.map_or(Ok(()), Err)
+        }
+        fn regler(&mut self, id: &str, v: f32) -> Result<(), String> {
+            let d = appareils()?.into_iter().find(|d| unsafe { d.GetId() }.map(texte).is_ok_and(|x| x == id)).ok_or_else(|| socle::tr!("Micro introuvable").to_string())?;
+            unsafe { d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).and_then(|x| x.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null())) }.map_err(es)
         }
     }
 }
@@ -613,16 +625,36 @@ impl Module {
         }
         ui.add_space(4.0);
         socle::ui::section_header(ui, pal, tr!("MICROS"));
-        for m in &self.liste {
+        let mut regle = None;
+        for m in &mut self.liste {
             ui.horizontal(|ui| {
-                ui.allocate_ui_with_layout(vec2(largeur - 110.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.set_width(largeur - 110.0);
-                    ui.add(egui::Label::new(&m.nom).truncate());
+                ui.set_height(crate::dessin::haut(ui, 34.0));
+                let nom = (largeur * 0.45).round();
+                ui.allocate_ui_with_layout(vec2(nom, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_width(nom);
+                    let c = if m.coupe { pal.muted } else { pal.text };
+                    ui.add(egui::Label::new(RichText::new(&m.nom).color(c)).truncate()).on_hover_text(&m.nom);
                 });
-                let (t, c) = if m.coupe { (tr!("coupé"), Color32::from_rgb(0xE5, 0x3B, 0x3B)) } else { (tr!("actif"), pal.muted) };
+                // niveau du micro, comme le volume d'une appli dans l'onglet Son
+                let mut v = m.niveau * 100.0;
+                let mut bouge = crate::dessin::curseur(ui, &mut v, 0.0..=100.0, largeur - nom - 110.0).changed();
+                let n = crate::dessin::crans(ui, ui.min_rect(), egui::Id::unique(("micro.molette", &m.id)));
+                if n != 0.0 {
+                    v = (v + 2.0 * n).clamp(0.0, 100.0);
+                    bouge = true;
+                }
+                if bouge {
+                    m.niveau = v / 100.0;
+                    regle = Some((m.id.clone(), m.niveau));
+                }
+                let (t, c) = if m.coupe { (tr!("coupé").to_string(), Color32::from_rgb(0xE5, 0x3B, 0x3B)) } else { (format!("{} %", v.round()), pal.muted) };
                 ui.label(RichText::new(t).color(c));
             });
         }
+        if let Some((id, v)) = regle
+            && let Err(e) = self.micros.regler(&id, v) {
+                avis::erreur(tr!("Micro : {e}", e = e));
+            }
         if self.liste.is_empty() {
             ui.label(RichText::new(tr!("Aucun")).color(pal.muted));
         }
@@ -731,6 +763,16 @@ mod tests {
     }
 
     #[test]
+    fn niveau_d_un_micro() {
+        let mut m = Module::new(true);
+        let id = m.liste[1].id.clone();
+        m.micros.regler(&id, 0.35).unwrap();
+        m.couper(true);
+        m.couper(false);
+        assert_eq!(m.liste.iter().map(|x| x.niveau).collect::<Vec<_>>(), [0.8, 0.35], "couper ne touche pas au niveau");
+    }
+
+    #[test]
     fn urgence_retablit() {
         let mut m = Module::new(true);
         m.couper(true);
@@ -759,10 +801,13 @@ mod tests {
     }
     impl Micros for Prises {
         fn liste(&mut self) -> Result<Vec<Micro>, String> {
-            Ok(self.0.borrow().iter().filter(|x| x.2).map(|x| Micro { id: x.0.into(), nom: x.0.into(), coupe: x.1 }).collect())
+            Ok(self.0.borrow().iter().filter(|x| x.2).map(|x| Micro { id: x.0.into(), nom: x.0.into(), coupe: x.1, niveau: 1.0 }).collect())
         }
         fn couper(&mut self, c: bool, sauf: &[String]) -> Result<(), String> {
             self.0.borrow_mut().iter_mut().filter(|x| x.2 && !sauf.iter().any(|s| s == x.0)).for_each(|x| x.1 = c);
+            Ok(())
+        }
+        fn regler(&mut self, _: &str, _: f32) -> Result<(), String> {
             Ok(())
         }
     }

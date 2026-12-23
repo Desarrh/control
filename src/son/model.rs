@@ -286,12 +286,13 @@ impl Moteur {
         *vues = sessions.iter().flat_map(cles).collect();
     }
 
+    pub fn profil_de(&self, app: &str) -> Option<&Profil> {
+        self.reglages.profils.iter().find(|p| !p.declencheur.is_empty() && crate::son::audio::cle(&p.declencheur) == app).filter(|_| self.actif.is_none())
+    }
+
     /// App au premier plan : déclenche un profil si son exe correspond. Renvoie le nom du profil.
     pub fn premier_plan(&mut self, audio: &dyn Audio, app: &str, pid: u32) -> Option<String> {
-        if self.actif.is_some() {
-            return None;
-        }
-        let p = self.reglages.profils.iter().find(|p| !p.declencheur.is_empty() && crate::son::audio::cle(&p.declencheur) == app)?.clone();
+        let p = self.profil_de(app)?.clone();
         self.appliquer(audio, &p, pid);
         Some(p.nom)
     }

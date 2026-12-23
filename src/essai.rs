@@ -161,3 +161,75 @@ fn captures_sans_fenetre() {
         }
     }
 }
+
+/// Temps des gestes les plus fréquents, sur matériel factice : `cargo test --release mesures -- --ignored --nocapture`.
+#[test]
+#[ignore = "mesure des temps"]
+fn mesures() {
+    use crate::app::{App, Onglet};
+    use std::time::{Duration, Instant};
+    dossier("mesures");
+    let ctx = egui::Context::default();
+    let mut a = App::new(&ctx, true);
+    a.ecran.r.auto.actif = false;
+    a.ecran.r.fondu_ms = 0;
+    a.ecran.choisir(crate::ecran::model::Etat::JOUR);
+    a.visible = true;
+    let image = |a: &mut App, x: f32| {
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1184.0, 800.0))), focused: true, events: vec![egui::Event::PointerMoved(egui::pos2(300.0 + x, 40.0))], ..Default::default() };
+        let mut o = ctx.run_ui(raw, |ui| a.frame(ui));
+        o.textures_delta.clear();
+        ctx.tessellate(o.shapes, o.pixels_per_point).len()
+    };
+    for _ in 0..5 {
+        image(&mut a, 0.0);
+    }
+    a.tick(&ctx);
+    let dire = |nom: &str, n: usize, f: &mut dyn FnMut(usize)| {
+        let mut v: Vec<Duration> = (0..n).map(|i| {
+            let t = Instant::now();
+            f(i);
+            t.elapsed()
+        }).collect();
+        let moyenne = v.iter().sum::<Duration>().as_secs_f64() * 1e6 / n as f64;
+        v.sort();
+        println!("{nom} | {:.1} | {moyenne:.1} | {:.1}", v[n / 2].as_secs_f64() * 1e6, v[n * 95 / 100].as_secs_f64() * 1e6);
+    };
+    dire("tour de boucle au repos", 4000, &mut |_| {
+        let _ = a.tick(&ctx);
+    });
+    dire("cran de volume", 200, &mut |i| {
+        a.son.molette_icone(if i % 20 < 10 { 1 } else { -1 });
+        let _ = a.tick(&ctx);
+    });
+    dire("cran de luminosité", 200, &mut |i| {
+        a.ecran.pas(if i % 20 < 10 { -5 } else { 5 });
+        let _ = a.tick(&ctx);
+    });
+    for o in [Onglet::Accueil, Onglet::Son, Onglet::Reglages] {
+        a.ouvrir_onglet(o);
+        a.tick(&ctx);
+        for _ in 0..5 {
+            image(&mut a, 0.0);
+        }
+        dire(&format!("image {o:?} (sans les pixels)"), 300, &mut |i| {
+            image(&mut a, (i % 50) as f32);
+        });
+    }
+    // image entière, pixels compris, redessinée de zéro
+    use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
+    a.ouvrir_onglet(Onglet::Accueil);
+    let mut buf = vec![0u32; 1184 * 800];
+    dire("ouverture : première image, pixels compris", 40, &mut |_| {
+        let ctx = egui::Context::default();
+        let mut r = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1184.0, 800.0))), focused: true, ..Default::default() };
+            let mut o = ctx.run_ui(raw, |ui| a.frame(ui));
+            let prims = ctx.tessellate(o.shapes, o.pixels_per_point);
+            a.hab.composer(&ctx, &mut buf, 1184, 800);
+            r.render(&mut BufferMutRef::new(bytemuck::cast_slice_mut(&mut buf), 1184, 800), &prims, &o.textures_delta, o.pixels_per_point);
+            o.textures_delta.clear();
+        }
+    });
+}

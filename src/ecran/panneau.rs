@@ -73,6 +73,8 @@ pub struct Module {
     entrees_lues: bool,
     cle: Option<u32>,
     etat_ecrit: String,
+    /// premier changement pas encore sur le disque
+    etat_du: Option<Instant>,
     /// dernier niveau écrit dans `niveau-ecran.txt` (contrat avec les autres applis)
     niveau_ecrit: &'static str,
 }
@@ -162,6 +164,7 @@ impl Module {
             entrees_lues: false,
             cle: if test { Some(256) } else { crate::ecran::ecran::cle_gamma() },
             etat_ecrit: String::new(),
+            etat_du: None,
             niveau_ecrit: "",
         };
         a.maj_orig();
@@ -505,10 +508,21 @@ impl Module {
         })
         .to_string();
         if j != self.etat_ecrit {
-            let _ = std::fs::create_dir_all(dossier());
-            let _ = socle::paths::write_atomic(&dossier().join("etat.json"), j.as_bytes());
             self.etat_ecrit = j;
+            self.etat_du.get_or_insert_with(Instant::now);
         }
+    }
+
+    /// `etat.json`, une fois le geste ou le fondu fini : 1 s après le premier changement.
+    pub fn poser_etat(&mut self, tout_de_suite: bool) -> Option<Duration> {
+        let reste = Duration::from_secs(1).saturating_sub(self.etat_du?.elapsed());
+        if !tout_de_suite && !reste.is_zero() {
+            return Some(reste);
+        }
+        self.etat_du = None;
+        let _ = std::fs::create_dir_all(dossier());
+        let _ = socle::paths::write_jetable(&dossier().join("etat.json"), self.etat_ecrit.as_bytes());
+        None
     }
 
     /// Une ligne : niveau actuel et prochaine bascule.
@@ -722,6 +736,9 @@ impl Module {
             && c.t < 1.0 {
                 reveil = reveil.min(Duration::from_secs(5));
             }
+        if let Some(d) = self.poser_etat(false) {
+            reveil = reveil.min(d);
+        }
         if self.sale {
             let t = *self.sale_depuis.get_or_insert_with(Instant::now);
             let reste = Duration::from_secs(1).saturating_sub(t.elapsed());
@@ -735,6 +752,7 @@ impl Module {
     }
 
     pub fn flush(&mut self) {
+        self.poser_etat(true);
         if !self.sale {
             return;
         }

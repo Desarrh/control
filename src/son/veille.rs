@@ -1,7 +1,7 @@
 //! Notifications Windows sans sondage : nouvelle session audio, changement de périphérique.
 //! Un thread MTA garde les abonnements et dort sur un canal (CPU nul).
 
-use crate::son::audio::wasapi::{com, enumerator};
+use crate::son::audio::wasapi::{com, contexte, enumerator};
 use std::sync::mpsc;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
@@ -14,7 +14,7 @@ pub enum Signal {
     NouvelleSession,
     /// sortie par défaut ou liste des périphériques (micros compris) changée
     Peripheriques,
-    /// volume général (0 à 1) et sourdine, changés par n'importe qui
+    /// volume général (0 à 1) et sourdine, changés ailleurs que dans Control
     General(f32, bool),
 }
 
@@ -36,7 +36,7 @@ struct General(Puits);
 impl IAudioEndpointVolumeCallback_Impl for General_Impl {
     fn OnNotify(&self, d: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
         // SAFETY : Windows donne une structure valable le temps de l'appel
-        if let Some(d) = unsafe { d.as_ref() } {
+        if let Some(d) = unsafe { d.as_ref() }.filter(|d| d.guidEventContext != contexte()) {
             (self.0)(Signal::General(d.fMasterVolume, d.bMuted.as_bool()));
         }
         Ok(())

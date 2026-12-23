@@ -22,6 +22,8 @@ pub const HAUTEUR: f32 = 1000.0;
 pub const MINI: f32 = 340.0;
 /// Sorties montrées au plus (au-delà, le grand panneau).
 const MINI_SORTIES: usize = 6;
+/// Scènes montrées dans le mini-panneau, à côté du micro.
+const MINI_SCENES: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Onglet {
@@ -171,7 +173,13 @@ pub struct App {
     /// captures de test : défilement imposé de l'onglet
     pub defiler: Option<f32>,
     pub visible: bool,
+    /// c'est le mini-panneau qui est ouvert
+    pub en_mini: bool,
     tip: String,
+    /// dernier `centre-etat.json`
+    etat_ecrit: String,
+    /// dernière vérification du menu, de l'infobulle et de ce qu'il faudrait remettre
+    verifie: Option<std::time::Instant>,
     a_retablir: Option<serde_json::Value>,
     pub presence: presence::Module,
     /// prochaine vérification de la présence (au plus toutes les 15 s)
@@ -184,6 +192,8 @@ pub struct App {
     rappel_hud: Option<std::time::Instant>,
     /// scène Dodo en cours : minute du début (horloge), et si la nuit a commencé depuis
     dodo: Option<(i64, bool)>,
+    /// jeu (numéro de processus) qui a lancé la scène Jeu
+    jeu_scene: Option<u32>,
     /// le son de Windows n'a pas répondu : redemandé à l'ouverture du panneau
     sans_audio: bool,
     /// LED renvoyées une fois, deux minutes après le démarrage (un logiciel lancé à
@@ -199,6 +209,9 @@ impl App {
 
     pub fn new(ctx: &egui::Context, test: bool) -> Self {
         crate::journal::cause(tr!("démarrage de Control"));
+        // règle n° 0 : en mode test, jamais le vrai écran ni le vrai son
+        // (le son se lit pendant que le reste se prépare)
+        let lire_son = if test { Err(String::new()) } else { Ok(ouvrir_son()) };
         let mut r: Reglages = crate::stockage::charger("centre");
         raccourcis::completer(&mut r.raccourcis);
         // anciens raccourcis tapés à la main (≤ 0.7.0) : écrits comme l'éditeur du socle
@@ -225,7 +238,6 @@ impl App {
             hab.set_dossier_cache(crate::stockage::app());
         }
         let pal = *hab.palette();
-        // règle n° 0 : en mode test, jamais le vrai écran ni le vrai son
         let ecran_hw: Box<dyn ecran::ecran::Ecran> = if test { Box::new(ecran::ecran::Faux::demo()) } else { Box::new(ecran::ecran::Win::new()) };
         let mut re: ecran::model::Reglages = crate::stockage::lire(&ecran::model::chemin());
         re.migrer();
@@ -233,7 +245,7 @@ impl App {
         let audio: Box<dyn son::audio::Audio> = if test {
             Box::new(son::audio::Faux::demo())
         } else {
-            match son::audio::wasapi::Wasapi::new() {
+            match lire_son.and_then(|f| f.pret(Duration::from_secs(2))) {
                 Ok(w) => Box::new(w),
                 Err(e) => {
                     avis::erreur(tr!("Audio indisponible : {e}", e = e));
@@ -270,7 +282,10 @@ impl App {
             occupe: None,
             echec_dit: false,
             visible: false,
+            en_mini: false,
             tip: String::new(),
+            etat_ecrit: String::new(),
+            verifie: None,
             a_retablir: None,
             presence: presence::Module::new(test),
             presence_suivante: std::time::Instant::now(),
@@ -278,6 +293,7 @@ impl App {
             calcul_fini: None,
             rappel_hud: None,
             dodo: None,
+            jeu_scene: None,
             sans_audio,
             renvoi_led: (!test).then(|| std::time::Instant::now() + Duration::from_secs(120)),
         };
@@ -319,13 +335,19 @@ impl App {
     }
 
     pub fn enregistrer_raccourcis(&mut self) {
-        let liste: Vec<tray::Touche> = self.r.raccourcis.iter().map(|(a, t)| raccourcis::parse(t).map_or((0, 0, false), |(m, vk)| (m, vk, a.repete()))).collect();
+        // (les scènes à la suite, dans leur ordre)
+        let scenes = self.scenes.r.scenes.iter().map(|s| (&s.raccourci, false));
+        let liste: Vec<tray::Touche> = self.r.raccourcis.iter().map(|(a, t)| (t, a.repete())).chain(scenes).map(|(t, rep)| raccourcis::parse(t).map_or((0, 0, false), |(m, vk)| (m, vk, rep))).collect();
         let urgence = self.r.raccourcis.iter().position(|(a, _)| *a == Act::Urgence);
         tray::set_raccourcis(liste, urgence);
     }
 
     /// Action d'un raccourci global. Renvoie le texte du toast.
     pub fn raccourci(&mut self, i: usize) -> Option<String> {
+        if let Some(s) = i.checked_sub(self.r.raccourcis.len()) {
+            crate::journal::cause(socle::i18n::keys(&self.scenes.r.scenes.get(s)?.raccourci));
+            return Some(self.basculer_scene(s));
+        }
         let (act, touche) = self.r.raccourcis.get(i)?.clone();
         crate::journal::cause(socle::i18n::keys(&touche));
         Some(match act {
@@ -349,8 +371,56 @@ impl App {
     }
 
     pub fn raccourci_refuse(&self, i: usize) -> String {
-        let (a, t) = self.r.raccourcis.get(i).cloned().unwrap_or((Act::Panneau, String::new()));
-        tr!("{k} déjà pris ({a})", k = socle::i18n::keys(&t), a = a.nom())
+        let (t, a) = match self.r.raccourcis.get(i) {
+            Some((a, t)) => (t.clone(), a.nom().to_string()),
+            None => {
+                let s = i - self.r.raccourcis.len();
+                (self.scenes.r.scenes.get(s).map(|s| s.raccourci.clone()).unwrap_or_default(), self.scenes.nom(s).to_string())
+            }
+        };
+        tr!("{k} déjà pris ({a})", k = socle::i18n::keys(&t), a = a)
+    }
+
+    /// Ce que l'éditeur de scènes demande.
+    fn demande_scene(&mut self, d: scenes::Demande) {
+        match d {
+            scenes::Demande::EtatActuel(i) => self.prendre_etat(i),
+            scenes::Demande::Supprimer(i) => {
+                if self.scenes.active == Some(i) {
+                    self.basculer_scene(i);
+                }
+                self.scenes.supprimer(i);
+                self.enregistrer_raccourcis();
+                self.maj_tray();
+            }
+            scenes::Demande::Raccourci(i) => {
+                let t = self.scenes.r.scenes[i].raccourci.clone();
+                let k = raccourcis::parse(&t);
+                let pris = self.r.raccourcis.iter().find(|(_, x)| k.is_some() && raccourcis::parse(x) == k).map(|(a, _)| a.nom().to_string());
+                let pris = pris.or_else(|| (0..self.scenes.r.scenes.len()).find(|j| *j != i && k.is_some() && raccourcis::parse(&self.scenes.r.scenes[*j].raccourci) == k).map(|j| self.scenes.nom(j).to_string()));
+                if let Some(a) = pris {
+                    avis::erreur(tr!("{k} déjà pris ({a})", k = socle::i18n::keys(&t), a = a));
+                    self.scenes.r.scenes[i].raccourci.clear();
+                }
+                // (saisie finie : les raccourcis sont de toute façon réenregistrés, voir `frame`)
+            }
+        }
+    }
+
+    /// La scène reprend l'état du PC : écran, HDR, sortie, micro, alimentation, LED.
+    fn prendre_etat(&mut self, i: usize) {
+        let niveau = self.ecran.niveau_actuel().and_then(|n| self.ecran.r.niveaux.get(n)).map(|n| n.nom.clone());
+        let hdr = self.ecran.hdr_possible().then(|| self.ecran.hdr_etats().iter().any(|h| h.1));
+        let (sortie, micro, plan) = (self.son.sortie_actuelle().unwrap_or_default(), self.micro.est_coupe(), self.energie.plan_actif().unwrap_or_default());
+        let led = if self.led.presente() { self.led.effectif().0.map(|e| e.texte()).unwrap_or_default() } else { String::new() };
+        let Some(s) = self.scenes.r.scenes.get_mut(i) else { return };
+        // (luminosité entre deux niveaux : celle de la scène ne bouge pas)
+        if let Some(n) = niveau {
+            s.ecran = ecran::model::Action::Niveau(n);
+        }
+        (s.hdr, s.sortie, s.micro, s.energie, s.led) = (hdr, sortie, micro, plan, led);
+        self.scenes.marquer();
+        avis::ok(tr!("Scène {s} : état actuel pris", s = self.scenes.nom(i)));
     }
 
     /// Tout à la normale : écran, résolution, alimentation, micro, scène, LED.
@@ -373,28 +443,22 @@ impl App {
         let suite = self.scenes.r.scenes.get(i).filter(|_| fin != Some(i)).cloned();
         // ce que les deux scènes demandent ne repasse pas par l'état normal : l'état d'avant la
         // première est gardé pour la fin de la dernière
-        let mut avant = if fin.is_some() { self.fin_scene(suite.as_ref()) } else { Default::default() };
-        let Some(s) = suite else { return if fin.is_some() { tr!("Scène {s} terminée", s = self.scenes.nom(i)) } else { String::new() } };
+        // (et un jeu en cours a pu changer le HDR ou la sortie avant elle)
+        let mut avant = if fin.is_some() { self.fin_scene(suite.as_ref()) } else { std::mem::take(&mut self.scenes.avant) };
+        let Some(s) = suite else {
+            self.scenes.avant = avant;
+            return if fin.is_some() { tr!("Scène {s} terminée", s = self.scenes.nom(i)) } else { String::new() };
+        };
         let test = crate::stockage::essai();
         if s.ecran != ecran::model::Action::Garder {
             self.ecran.set_scene(Some(s.ecran.clone()));
         }
-        if !s.sortie.is_empty() {
-            avant.sortie = avant.sortie.or_else(|| self.son.sortie_actuelle());
-            if self.son.sortie_nommee(&s.sortie).is_none() {
-                avis::erreur(tr!("Sortie introuvable : {s}", s = s.sortie));
-            }
-        }
+        self.poser_sortie(&s.sortie, &mut avant);
         if !s.sorties_apps.is_empty() {
             self.son.sorties_scene(s.sorties_apps.clone());
             avant.sorties_apps = true;
         }
-        if let Some(h) = s.hdr {
-            if avant.hdr.is_empty() {
-                avant.hdr = self.ecran.hdr_etats();
-            }
-            self.ecran.mettre_hdr(Some(h));
-        }
+        self.poser_hdr(s.hdr, &mut avant);
         if let Some(e) = &s.entree {
             self.ecran.choisir_entree(e);
             avant.entree = Some(e.ecran.clone());
@@ -461,6 +525,36 @@ impl App {
         tr!("Scène {s}", s = self.scenes.nom(i))
     }
 
+    /// Sortie audio d'une scène ou d'un jeu ; celle d'avant est notée une fois.
+    fn poser_sortie(&mut self, sortie: &str, avant: &mut scenes::Avant) {
+        if sortie.is_empty() {
+            return;
+        }
+        let actuelle = self.son.sortie_actuelle();
+        if self.son.sortie_nommee(sortie).is_none() {
+            return avis::erreur(tr!("Sortie introuvable : {s}", s = sortie));
+        }
+        avant.sortie = avant.sortie.take().or(actuelle);
+        avant.sortie_posee = self.son.sortie_actuelle();
+    }
+
+    fn poser_hdr(&mut self, hdr: Option<bool>, avant: &mut scenes::Avant) {
+        if hdr.is_some() {
+            if avant.hdr.is_empty() {
+                avant.hdr = self.ecran.hdr_etats();
+            }
+            self.ecran.mettre_hdr(hdr);
+        }
+    }
+
+    /// Fin d'une scène ou d'un jeu : la sortie d'avant, sauf si l'utilisateur en a changé depuis.
+    fn rendre_sortie(&mut self, a: &mut scenes::Avant) {
+        let posee = a.sortie_posee.take();
+        if let Some(s) = a.sortie.take().filter(|_| posee.is_none() || posee == self.son.sortie_actuelle()) {
+            self.son.sortie_nommee(&s);
+        }
+    }
+
     /// Rend l'état d'avant la scène, sauf ce que `suite` (la scène qui la remplace) demande aussi :
     /// renvoyé, pour être rendu à la fin de celle-là.
     fn fin_scene(&mut self, suite: Option<&scenes::Scene>) -> scenes::Avant {
@@ -471,16 +565,25 @@ impl App {
         if !garde(|s| s.ecran != ecran::model::Action::Garder) {
             self.ecran.set_scene(None);
         }
-        if garde(|s| !s.sortie.is_empty()) {
-            reste.sortie = a.sortie.take();
-        } else if let Some(s) = a.sortie {
-            self.son.sortie_nommee(&s);
+        // un jeu en cours dont la fiche choisit la sortie, le HDR ou l'alimentation reprend la main
+        let jeu = |f: fn(&jeux::Fiche) -> &String| self.jeux.demande(|x| Some(f(x).clone()).filter(|s| !s.is_empty()));
+        let (sortie, hdr, plan) = (jeu(|f| &f.sortie), self.jeux.demande(|f| f.hdr), jeu(|f| &f.energie));
+        if garde(|s| !s.sortie.is_empty()) || sortie.is_some() {
+            (reste.sortie, reste.sortie_posee) = (a.sortie.take(), a.sortie_posee.take());
+            if suite.is_none_or(|s| s.sortie.is_empty()) {
+                self.poser_sortie(&sortie.unwrap_or_default(), &mut reste);
+            }
+        } else {
+            self.rendre_sortie(&mut a);
         }
         if a.sorties_apps && !garde(|s| !s.sorties_apps.is_empty()) {
             self.son.sorties_scene(vec![]);
         }
-        if garde(|s| s.hdr.is_some()) {
+        if garde(|s| s.hdr.is_some()) || hdr.is_some() {
             reste.hdr = a.hdr;
+            if suite.is_none_or(|s| s.hdr.is_none()) {
+                self.poser_hdr(hdr, &mut reste);
+            }
         } else {
             self.ecran.rendre_hdr(&a.hdr);
         }
@@ -503,8 +606,7 @@ impl App {
         }
         if a.energie && !garde(|s| !s.energie.is_empty()) {
             self.energie.rendre();
-            // un jeu dont la fiche choisit l'alimentation tourne encore
-            if let Some(p) = self.jeux.autre(false).map(|f| f.energie.clone()) {
+            if let Some(p) = plan {
                 let _ = self.energie.activer_pour(&p);
             }
         }
@@ -620,9 +722,13 @@ impl App {
                 "lance": true,
                 "scene": self.scenes.active.and_then(|i| self.scenes.r.scenes.get(i)).map(|s| s.id.clone()),
                 "micro_coupe": self.micro.est_coupe(),
-            });
-            let _ = std::fs::create_dir_all(crate::stockage::dossier());
-            let _ = socle::paths::write_atomic(&crate::stockage::dossier().join("centre-etat.json"), j.to_string().as_bytes());
+            })
+            .to_string();
+            if j != self.etat_ecrit {
+                let _ = std::fs::create_dir_all(crate::stockage::dossier());
+                let _ = socle::paths::write_jetable(&crate::stockage::dossier().join("centre-etat.json"), j.as_bytes());
+                self.etat_ecrit = j;
+            }
         }
     }
 
@@ -700,8 +806,19 @@ impl App {
                 && let Err(e) = self.energie.activer_pour(&f.energie) {
                     avis::erreur(e);
                 }
+            let mut avant = std::mem::take(&mut self.scenes.avant);
+            self.poser_hdr(f.hdr, &mut avant);
+            self.poser_sortie(&f.sortie, &mut avant);
+            self.scenes.avant = avant;
             tray::attendre_fin(pid);
         }
+        if self.scenes.r.jeu_auto && self.jeu_scene.is_none() && self.scenes.active.is_none()
+            && self.jeux.fiche(&exe).is_some_and(jeux::Fiche::jeu)
+            && let Some(i) = self.scenes.trouver("jeu") {
+                self.basculer_scene(i);
+                self.jeu_scene = Some(pid);
+                tray::attendre_fin(pid);
+            }
         let t = self.son.premier_plan(pid, &exe);
         self.led.effet_jeu(self.jeux.led(&exe));
         self.ecran.premier_plan(exe, hwnd);
@@ -710,22 +827,44 @@ impl App {
 
     pub fn fin(&mut self, pid: u32) {
         self.son.fin(pid);
-        if let Some(e) = self.jeux.fin(pid) {
-            // un autre jeu à fiche encore lancé, ou la scène active, garde la main
-            if e.affichage {
-                match self.jeux.autre(true).map(|f| f.affichage.clone()) {
-                    Some(m) => drop(self.affichage.appliquer(&m)),
-                    None => self.affichage.rendre(),
-                }
-            }
-            if e.energie {
-                let scene = self.scenes.active.and_then(|i| self.scenes.r.scenes.get(i)).map(|s| s.energie.clone()).filter(|p| !p.is_empty()).and_then(|p| if p == "max" { self.energie.plus_performant() } else { Some(p) });
-                match self.jeux.autre(false).map(|f| f.energie.clone()).or(scene) {
-                    Some(p) => drop(self.energie.activer_pour(&p)),
-                    None => self.energie.rendre(),
-                }
+        if self.jeu_scene == Some(pid) {
+            self.jeu_scene = None;
+            // (une autre scène lancée depuis reste)
+            if let Some(i) = self.scenes.active.filter(|i| self.scenes.trouver("jeu") == Some(*i)) {
+                self.basculer_scene(i);
             }
         }
+        let Some(e) = self.jeux.fin(pid).map(|e| e.fiche) else { return };
+        // un autre jeu à fiche encore lancé, ou la scène active, garde la main
+        let scene = self.scenes.active.and_then(|i| self.scenes.r.scenes.get(i)).cloned().unwrap_or_default();
+        let choisi = |s: &String| Some(s.clone()).filter(|s| !s.is_empty());
+        if !e.affichage.is_empty() {
+            match self.jeux.demande(|f| choisi(&f.affichage)) {
+                Some(m) => drop(self.affichage.appliquer(&m)),
+                None => self.affichage.rendre(),
+            }
+        }
+        if !e.energie.is_empty() {
+            let plan = if scene.energie == "max" { self.energie.plus_performant() } else { choisi(&scene.energie) };
+            match self.jeux.demande(|f| choisi(&f.energie)).or(plan) {
+                Some(p) => drop(self.energie.activer_pour(&p)),
+                None => self.energie.rendre(),
+            }
+        }
+        let mut avant = std::mem::take(&mut self.scenes.avant);
+        if e.hdr.is_some() {
+            match self.jeux.demande(|f| f.hdr).or(scene.hdr) {
+                Some(h) => self.poser_hdr(Some(h), &mut avant),
+                None => self.ecran.rendre_hdr(&std::mem::take(&mut avant.hdr)),
+            }
+        }
+        if !e.sortie.is_empty() {
+            match self.jeux.demande(|f| choisi(&f.sortie)).or(choisi(&scene.sortie)) {
+                Some(s) => self.poser_sortie(&s, &mut avant),
+                None => self.rendre_sortie(&mut avant),
+            }
+        }
+        self.scenes.avant = avant;
     }
 
     /// Commande de la ligne de commande (instance unique ou relais). (code, texte).
@@ -733,6 +872,8 @@ impl App {
         crate::journal::cause(tr!("commande {a}", a = args.iter().filter(|a| a.starts_with("--")).take(2).cloned().collect::<Vec<_>>().join(" ")));
         let r = crate::cli::executer(self, args);
         self.maj_tray();
+        // celui qui a lancé la commande peut relire l'état tout de suite
+        self.ecran.poser_etat(true);
         r
     }
 
@@ -769,10 +910,18 @@ impl App {
         if let Some(d) = self.led.tick(n.as_deref()) {
             t = t.map(|t| t.min(d));
         }
+        self.son.vumetre(self.vumetre());
         self.tick_batteries();
         self.tick_maj(ctx);
-        self.maj_tray();
-        self.noter_a_retablir();
+        // un tour de boucle par mouvement de souris sur le panneau : dix fois par seconde suffisent
+        let reste = VERIFIER.saturating_sub(self.verifie.map_or(VERIFIER, |v| v.elapsed()));
+        if reste.is_zero() {
+            self.verifie = Some(std::time::Instant::now());
+            self.maj_tray();
+            self.noter_a_retablir();
+        } else {
+            t = t.map(|t| t.min(reste));
+        }
         crate::journal::oublier();
         t
     }
@@ -817,12 +966,17 @@ impl App {
     }
 
     pub fn on_show(&mut self) {
-        if self.sans_audio && let Ok(w) = son::audio::wasapi::Wasapi::new() {
+        if self.sans_audio && let Ok(w) = ouvrir_son().pret(Duration::from_millis(300)) {
             self.sans_audio = false;
             self.son.brancher(Box::new(w));
         }
         self.son.on_show();
         self.ecran.on_show();
+    }
+
+    /// L'onglet Son est à l'écran (en grand : le mini-panneau n'a pas de vumètre).
+    pub fn vumetre(&self) -> bool {
+        self.visible && !self.en_mini && self.r.onglet == Onglet::Son
     }
 
     pub fn on_hide(&mut self) {
@@ -842,7 +996,9 @@ impl App {
 
     fn fermer(&mut self, windows_s_arrete: bool) {
         self.flush();
-        if self.scenes.active.take().is_some() {
+        // un jeu encore lancé ne garde ni le HDR ni la sortie de sa fiche
+        let jeu = !std::mem::take(&mut self.jeux.en_cours).is_empty();
+        if self.scenes.active.take().is_some() || jeu {
             self.fin_scene(None);
         }
         self.son.quitter();
@@ -1014,7 +1170,7 @@ impl App {
     fn commandes(&self) -> Vec<Command> {
         let mut v: Vec<Command> = Onglet::TOUS.iter().map(|o| Command::new(format!("onglet.{}", o.id()), tr!("Aller à : {o}", o = o.nom())).group(tr!("Onglets"))).collect();
         for (i, s) in self.scenes.r.scenes.iter().enumerate() {
-            v.push(Command::new(format!("scene.{i}"), tr!("Scène {s}", s = tr!(&s.nom))).group(tr!("Scènes")));
+            v.push(Command::new(format!("scene.{i}"), tr!("Scène {s}", s = tr!(&s.nom))).keys(socle::i18n::keys(&s.raccourci)).group(tr!("Scènes")));
         }
         for (id, nom) in self.ecran.commandes() {
             v.push(Command::new(id, nom).group(tr!("Écran")));
@@ -1100,10 +1256,10 @@ impl App {
             }
         }
         if std::mem::take(&mut self.fin_saisie) {
-            ctx.data_mut(|d| d.remove::<usize>(raccourcis::id_editeur()));
+            let n = self.scenes.r.scenes.len();
+            ctx.data_mut(|d| std::iter::once(raccourcis::id_editeur()).chain((0..n).map(raccourcis::id_scene)).for_each(|i| d.remove::<usize>(i)));
         }
-        let saisie = ctx.data(|d| d.get_temp::<usize>(raccourcis::id_editeur())).is_some();
-        let cmds = self.commandes();
+        let saisie = self.saisie(&ctx);
         // pendant la saisie d'un raccourci, ses touches vont à l'éditeur seulement
         if !saisie {
             self.palette.handle_shortcut(&ctx);
@@ -1162,6 +1318,7 @@ impl App {
                 zone.show(ui, |ui| self.contenu(ui, &pal));
             });
         }
+        let cmds = if self.palette.is_open() || self.aide { self.commandes() } else { vec![] };
         if let Some(id) = self.palette.show(&ctx, &pal, &cmds) {
             self.commande(&id, &ctx);
         }
@@ -1178,7 +1335,7 @@ impl App {
         }
         // saisie d'un raccourci : les raccourcis globaux du Centre sont libérés (sinon Windows
         // les garde pour lui et l'éditeur ne les voit pas), puis réenregistrés
-        let saisie = self.r.onglet == Onglet::Reglages && ctx.data(|d| d.get_temp::<usize>(raccourcis::id_editeur())).is_some();
+        let saisie = self.r.onglet == Onglet::Reglages && self.saisie(&ctx);
         if saisie != self.suspendus {
             self.suspendus = saisie;
             if !crate::stockage::essai() {
@@ -1191,9 +1348,15 @@ impl App {
         }
     }
 
+    /// Un raccourci est en train d'être tapé (liste des réglages, ou celui d'une scène).
+    fn saisie(&self, ctx: &egui::Context) -> bool {
+        let n = self.scenes.r.scenes.len();
+        ctx.data(|d| std::iter::once(raccourcis::id_editeur()).chain((0..n).map(raccourcis::id_scene)).any(|i| d.get_temp::<usize>(i).is_some()))
+    }
+
     pub fn mini_hauteur(&self) -> f32 {
         let n = self.son.sorties.len().min(MINI_SORTIES) as f32;
-        16.0 + 2.0 * 44.0 + 10.0 + n * 42.0 + if n > 0.0 { 10.0 } else { 0.0 } + 36.0 + 12.0
+        16.0 + 2.0 * 44.0 + 10.0 + n * 42.0 + if n > 0.0 { 10.0 } else { 0.0 } + 46.0 + 10.0 + 36.0 + 12.0
     }
 
     /// Mini-panneau : luminosité, volume, sortie. La molette règle la ligne survolée.
@@ -1266,6 +1429,39 @@ impl App {
             filet(ui, y);
             y += 10.0;
         }
+        // micro et scènes : une rangée de ronds
+        let (inv, sur_inv) = dessin::inverse(ui);
+        let neutre = |h: f32| p.text.gamma_multiply(0.09 + 0.07 * h);
+        let n = self.scenes.r.scenes.len().min(MINI_SCENES) + 1;
+        let pas = (z.width() / n as f32).min(48.0);
+        let mut clic = None;
+        for i in 0..n {
+            let c = pos2(z.left() + pas * (i as f32 + 0.5), y + 21.0);
+            let resp = ui.interact(Rect::from_center_size(c, vec2(pas, 40.0)), Id::unique(("mini.rond", i)), Sense::click());
+            let h = anim::t(&ctx, resp.id.with("h"), resp.hovered());
+            let bulle = if i == 0 {
+                let coupe = self.micro.est_coupe();
+                let (fond, trait_) = if coupe { (theme::hex(0xE53B3B), Color32::WHITE) } else { (neutre(h), p.text) };
+                ui.painter().circle_filled(c, 18.0, fond);
+                crate::micro_icone(ui.painter(), Rect::from_center_size(c, vec2(18.0, 18.0)), trait_, coupe);
+                if coupe { tr!("Micro coupé") } else { tr!("Micro actif") }
+            } else {
+                let (fond, trait_) = if self.scenes.active == Some(i - 1) { (inv, sur_inv) } else { (neutre(h), p.text) };
+                dessin::rond(ui, c, 18.0, fond, icone_scene(&self.scenes.r.scenes[i - 1].id), 18.0, trait_);
+                self.scenes.nom(i - 1)
+            };
+            if resp.on_hover_text(bulle).clicked() {
+                clic = Some(i);
+            }
+        }
+        y += 46.0;
+        match clic {
+            Some(0) => drop(self.micro.basculer()),
+            Some(i) => avis::info(self.basculer_scene(i - 1)),
+            None => {}
+        }
+        filet(ui, y);
+        y += 10.0;
         let r = Rect::from_min_size(pos2(z.left(), y), vec2(z.width(), 36.0));
         let resp = ui.interact(r, Id::unique("mini.grand"), Sense::click());
         let h = anim::t(&ctx, resp.id.with("h"), resp.hovered());
@@ -1453,9 +1649,10 @@ impl App {
                     self.hud.ui(ui, pal);
                 });
                 let modes = self.affichage.modes();
+                let c = scenes::Choix { entrees: vec![], apps: vec![], hdr: self.ecran.hdr_possible(), niveaux: niveaux.clone(), sorties: sorties.clone(), plans: plans.clone() };
                 let change = dessin::section(ui, |ui| {
                     socle::ui::section_header(ui, pal, tr!("FICHES PAR JEU"));
-                    self.jeux.ui(ui, pal, &niveaux, &modes, &plans)
+                    self.jeux.ui(ui, pal, &c, &modes)
                 });
                 if change {
                     self.distribuer();
@@ -1481,7 +1678,9 @@ impl App {
                     socle::ui::section_header(ui, pal, tr!("SCÈNES"));
                     self.ecran.demander_entrees();
                     let c = scenes::Choix { entrees: self.ecran.entrees(), apps: self.son.apps(), hdr: self.ecran.hdr_possible(), niveaux: niveaux.clone(), sorties: sorties.clone(), plans: plans.clone() };
-                    self.scenes.ui(ui, pal, &c);
+                    if let Some(d) = self.scenes.ui(ui, pal, &c) {
+                        self.demande_scene(d);
+                    }
                 });
             }
         }
@@ -1554,6 +1753,11 @@ impl App {
             self.ecran.regler_position(v.round() as u8);
         }
 
+        let n = dessin::crans(ui, lum, Id::unique("acc.lum.molette"));
+        if n != 0.0 {
+            self.ecran.pas((n * 5.0) as i32);
+        }
+
         // son : volume général
         let vol = cell(1.0, 0.0, 1.0, 2.0);
         dessin::verre(ui, p, vol, rad);
@@ -1562,8 +1766,12 @@ impl App {
         ui.painter().text(pos2(vol.center().x, vol.top() + 26.0), Align2::CENTER_CENTER, txt, dessin::fb(15.0), p.text);
         let rail = vol.shrink2(vec2(26.0, 46.0)).translate(vec2(0.0, 16.0));
         let mut v = g * 100.0;
-        if dessin::curseur_vertical(ui, Id::unique("acc.vol"), rail, &mut v, 0.0..=100.0, p.accent, if muet { Icon::Mute } else { Icon::Volume }, p.on_accent).on_hover_text(tr!("Molette sur l'icône")).changed() {
+        if dessin::curseur_vertical(ui, Id::unique("acc.vol"), rail, &mut v, 0.0..=100.0, p.accent, if muet { Icon::Mute } else { Icon::Volume }, p.on_accent).changed() {
             self.son.regler_general(v / 100.0);
+        }
+        let n = dessin::crans(ui, vol, Id::unique("acc.vol.molette"));
+        if n != 0.0 {
+            self.son.molette_icone(n as i32);
         }
 
         // scènes : boutons ronds (un deuxième clic termine la scène)
@@ -1579,14 +1787,7 @@ impl App {
             let resp = ui.interact(zone, Id::unique(("acc.scene", i)), Sense::click());
             let on = self.scenes.active == Some(i);
             let h = anim::t(ui.ctx(), resp.id.with("h"), resp.hovered());
-            let ic = match s.id.as_str() {
-                "jeu" => Icon::Gamepad,
-                "film" => Icon::Video,
-                "dodo" => Icon::Moon,
-                "travail" => Icon::Code,
-                "ia" => Icon::Bolt,
-                _ => Icon::Star,
-            };
+            let ic = icone_scene(&s.id);
             let rr = 30.0 + 2.0 * h;
             if on {
                 dessin::rond(ui, c, rr, p.accent, ic, 24.0, p.on_accent);
@@ -1840,6 +2041,17 @@ impl App {
     }
 }
 
+fn icone_scene(id: &str) -> Icon {
+    match id {
+        "jeu" => Icon::Gamepad,
+        "film" => Icon::Video,
+        "dodo" => Icon::Moon,
+        "travail" => Icon::Code,
+        "ia" => Icon::Bolt,
+        _ => Icon::Star,
+    }
+}
+
 /// Une sortie audio : icône, nom, coche et couleurs inversées pour celle qui joue.
 fn ligne_sortie(ui: &Ui, p: &Colors, r: Rect, id: Id, s: &son::audio::Sortie, nom: &str) -> egui::Response {
     let resp = ui.interact(r, id, Sense::click());
@@ -1963,6 +2175,14 @@ fn barre_teintes(p: &egui::Painter, r: Rect) {
         }
     }
     p.add(m);
+}
+
+/// Entre deux vérifications du menu de l'icône, panneau ouvert.
+const VERIFIER: Duration = Duration::from_millis(100);
+
+/// Le son de Windows, sur son fil.
+fn ouvrir_son() -> son::fil::Fil {
+    son::fil::Fil::new(son::audio::wasapi::Wasapi::new, |n| tray::send(tray::Event::Son(n == son::fil::Nouveau::Cretes)))
 }
 
 /// Contrat Centre → Bilan : au démarrage, une fois par jour au plus, `Bilan.exe --photo`
@@ -2294,6 +2514,122 @@ mod tests {
         a.fermer(true);
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         assert_eq!((etat(&a), a.a_retablir()), (avant, None));
+    }
+
+    /// Fiche d'un jeu : HDR et sortie pendant le jeu, rendus après, avec ou sans scène par-dessus.
+    #[test]
+    fn hdr_et_sortie_d_un_jeu() {
+        let mut a = app();
+        a.jeux.r.fiches = vec![jeux::Fiche { exe: "star".into(), hdr: Some(true), sortie: "Speakers (Realtek)".into(), ..Default::default() }];
+        let etat = |a: &App| (a.ecran.hdr(), a.son.sortie_actuelle());
+        let avant = etat(&a);
+        const JEU: u32 = 0xFFFF_FFF0;
+        let lancer = |a: &mut App| a.premier_plan(JEU, r"C:\x\Star.exe".into(), 0);
+        let film = a.scenes.trouver("film").unwrap();
+        (a.scenes.r.scenes[film].hdr, a.scenes.r.scenes[film].sortie) = (Some(false), "Headset (USB Audio)".into());
+        lancer(&mut a);
+        let en_jeu = etat(&a);
+        assert_eq!(en_jeu, (Some(true), Some("Speakers (Realtek)".into())));
+        assert!(a.a_retablir().is_some(), "remis au lancement suivant après un plantage");
+        // une scène pendant le jeu, finie avant lui : le jeu reprend la main
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), (Some(false), Some("Headset (USB Audio)".into())));
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), en_jeu);
+        a.fin(JEU);
+        assert_eq!((etat(&a), a.a_retablir()), (avant.clone(), None));
+        // finie après lui : tout revient à la fin de la scène
+        a.scenes.r.scenes[film].hdr = Some(true);
+        a.scenes.r.scenes[film].sortie = "Speakers (Realtek)".into();
+        lancer(&mut a);
+        a.basculer_scene(film);
+        a.fin(JEU);
+        assert_eq!(etat(&a), en_jeu);
+        a.basculer_scene(film);
+        assert_eq!(etat(&a), avant);
+        // sortie changée à la main pendant le jeu : elle reste
+        lancer(&mut a);
+        a.son.sortie_nommee("Headset");
+        a.son.sortie_nommee("Speakers");
+        a.fin(JEU);
+        assert_eq!(etat(&a), avant);
+        lancer(&mut a);
+        a.son.sorties_scene(vec![]);
+        a.son.sortie_nommee("Headset");
+        a.fin(JEU);
+        assert_eq!(etat(&a).1, Some("Headset (USB Audio)".into()));
+        // Control quitté pendant le jeu, avec ou sans scène : rien ne reste changé
+        for scene in [false, true] {
+            let avant = etat(&a);
+            lancer(&mut a);
+            if scene {
+                a.basculer_scene(film);
+            }
+            assert_ne!(etat(&a), avant);
+            a.fermer(scene);
+            assert_eq!((etat(&a), a.a_retablir()), (avant, None), "scène : {scene}");
+        }
+    }
+
+    /// Option : la scène Jeu suit un jeu à fiche, une fois par partie.
+    #[test]
+    fn scene_jeu_automatique() {
+        let mut a = app();
+        let jeu = a.scenes.trouver("jeu").unwrap();
+        a.jeux.r.fiches = vec![jeux::Fiche { exe: "star".into(), ..Default::default() }, jeux::Fiche { exe: "notes".into(), hud: jeux::Hud::Jamais, ..Default::default() }];
+        const JEU: u32 = 0xFFFF_FFF0;
+        let devant = |a: &mut App, pid, exe: &str| a.premier_plan(pid, format!(r"C:\x\{exe}.exe"), 0);
+        devant(&mut a, JEU, "Star");
+        assert_eq!(a.scenes.active, None, "option coupée");
+        a.scenes.r.jeu_auto = true;
+        devant(&mut a, JEU - 1, "Notes");
+        assert_eq!(a.scenes.active, None, "pas un jeu");
+        devant(&mut a, JEU, "Star");
+        assert_eq!(a.scenes.active, Some(jeu));
+        a.fin(JEU);
+        assert_eq!(a.scenes.active, None);
+        // arrêtée à la main : elle ne revient pas avant la partie suivante
+        devant(&mut a, JEU, "Star");
+        a.basculer_scene(jeu);
+        devant(&mut a, JEU - 1, "Notes");
+        devant(&mut a, JEU, "Star");
+        assert_eq!(a.scenes.active, None);
+        // remplacée par une autre : la fin du jeu n'y touche pas
+        a.fin(JEU);
+        devant(&mut a, JEU, "Star");
+        let film = a.scenes.trouver("film").unwrap();
+        a.basculer_scene(film);
+        a.fin(JEU);
+        assert_eq!(a.scenes.active, Some(film));
+    }
+
+    /// Scènes de l'utilisateur : créées, remplies avec l'état du PC, lancées au clavier, supprimées.
+    #[test]
+    fn scenes_a_soi() {
+        let mut a = app();
+        let n = a.scenes.r.scenes.len();
+        let i = a.scenes.ajouter();
+        assert_eq!((i, a.scenes.nom(i)), (n, "Ma scène 1"));
+        a.ecran.niveau(1);
+        a.son.sortie_nommee("Speakers");
+        a.micro.couper(true);
+        a.demande_scene(scenes::Demande::EtatActuel(i));
+        let s = &a.scenes.r.scenes[i];
+        assert_eq!((s.ecran.clone(), s.sortie.as_str(), s.micro, s.hdr, s.led.as_str()), (ecran::model::Action::Niveau("Soir".into()), "Speakers (Realtek)", true, Some(false), ""));
+        // raccourci : pris par une action, puis libre
+        a.scenes.r.scenes[i].raccourci = "Ctrl+Alt+M".into();
+        a.demande_scene(scenes::Demande::Raccourci(i));
+        assert_eq!(a.scenes.r.scenes[i].raccourci, "");
+        a.scenes.r.scenes[i].raccourci = "Ctrl+Alt+F9".into();
+        a.demande_scene(scenes::Demande::Raccourci(i));
+        assert_eq!(a.raccourci(a.r.raccourcis.len() + i).as_deref(), Some("Scène Ma scène 1"));
+        assert_eq!(a.scenes.active, Some(i));
+        // supprimer une autre scène ne change pas celle qui tourne ; la supprimer la termine
+        let travail = a.scenes.trouver("travail").unwrap();
+        a.demande_scene(scenes::Demande::Supprimer(travail));
+        assert_eq!((a.scenes.active, a.scenes.nom(i - 1)), (Some(i - 1), "Ma scène 1"));
+        a.demande_scene(scenes::Demande::Supprimer(i - 1));
+        assert_eq!((a.scenes.active, a.scenes.r.scenes.len(), a.scenes.r.supprimees.as_slice()), (None, n - 1, &["travail".to_string()][..]));
     }
 
     /// Mini-panneau : la molette règle la ligne survolée, un clic change la sortie.

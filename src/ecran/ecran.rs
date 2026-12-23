@@ -282,14 +282,15 @@ mod win {
     }
 
     impl Win {
-        /// Restaure d'abord un éventuel état laissé par un plantage, puis lit les écrans.
+        /// Les écrans sont lus par le fil (`Event::Ecrans` annonce la réponse), qui remet d'abord un
+        /// éventuel état laissé par un plantage.
         pub fn new() -> Win {
             let noms = noms();
             rampes_neutres(&noms);
             let phys = Ecrans::default();
-            let mut f = Fil::new(Ddc, phys.clone(), garde());
-            f.relire();
+            let f = Fil::new(Ddc, phys.clone(), garde());
             let (fil, rx) = mpsc::channel();
+            let _ = fil.send(Ordre::Relire);
             // le DDC/CI est lent (50 ms par ordre, 1 s pour les entrées) : un fil à part
             let _ = std::thread::Builder::new().name("ddc".into()).spawn(move || f.tourner(rx));
             Win { noms, phys, fil, reglages: Reglages::new(), loupe: false, rampes: vec![] }

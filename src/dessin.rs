@@ -299,7 +299,7 @@ mod tests {
     fn heure_prise_a_la_sortie_du_champ() {
         let ctx = egui::Context::default();
         let mut v = "21:00".to_string();
-        let mut image = |v: &mut String, events: Vec<egui::Event>| {
+        let image = |v: &mut String, events: Vec<egui::Event>| {
             let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 100.0))), focused: true, events, ..Default::default() };
             let mut change = false;
             ctx.run_ui(raw, |ui| change |= champ_heure(ui, "h", v, 120.0)).textures_delta.clear();
@@ -308,7 +308,7 @@ mod tests {
         let touche = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
         let clic = |bas| egui::Event::PointerButton { pos: pos2(40.0, 14.0), button: egui::PointerButton::Primary, pressed: bas, modifiers: Default::default() };
         // clic, tout effacer, taper le texte, puis sortir
-        let mut saisir = |v: &mut String, t: &str, sortie| {
+        let saisir = |v: &mut String, t: &str, sortie| {
             image(v, vec![egui::Event::PointerMoved(pos2(40.0, 14.0))]);
             image(v, vec![clic(true)]);
             image(v, vec![clic(false), touche(egui::Key::End)]);

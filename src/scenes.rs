@@ -53,11 +53,13 @@ pub struct Scene {
     pub entree: Option<Entree>,
     /// sortie audio de quelques applis : (appli, nom de la sortie)
     pub sorties_apps: Vec<(String, String)>,
+    /// raccourci global, écrit comme dans la liste des raccourcis ; vide = aucun
+    pub raccourci: String,
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        Scene { id: String::new(), nom: String::new(), ecran: Action::Garder, sortie: String::new(), notifications: false, hud: false, energie: String::new(), micro: false, minuterie: 0, vigie: false, led: String::new(), ecran_eteint: false, anti_veille: false, medias: false, hud_masque: false, priorites: false, fin_video: false, fermer: false, hdr: None, entree: None, sorties_apps: vec![] }
+        Scene { id: String::new(), nom: String::new(), ecran: Action::Garder, sortie: String::new(), notifications: false, hud: false, energie: String::new(), micro: false, minuterie: 0, vigie: false, led: String::new(), ecran_eteint: false, anti_veille: false, medias: false, hud_masque: false, priorites: false, fin_video: false, fermer: false, hdr: None, entree: None, sorties_apps: vec![], raccourci: String::new() }
     }
 }
 
@@ -84,7 +86,7 @@ fn completer(r: &mut Reglages) {
         *s = dodo();
     }
     for d in defaut() {
-        if !r.scenes.iter().any(|s| s.id == d.id) {
+        if !r.scenes.iter().any(|s| s.id == d.id) && !r.supprimees.contains(&d.id) {
             r.scenes.push(d);
         }
     }
@@ -94,18 +96,24 @@ fn completer(r: &mut Reglages) {
 #[serde(default)]
 pub struct Reglages {
     pub scenes: Vec<Scene>,
+    /// scènes livrées que l'utilisateur a supprimées : elles ne reviennent pas au lancement
+    pub supprimees: Vec<String>,
+    /// la scène Jeu se lance avec un jeu qui a une fiche, et finit avec lui
+    pub jeu_auto: bool,
 }
 
 impl Default for Reglages {
     fn default() -> Self {
-        Reglages { scenes: defaut() }
+        Reglages { scenes: defaut(), supprimees: vec![], jeu_auto: false }
     }
 }
 
-/// Ce qu'il faut rétablir à la fin d'une scène.
+/// Ce qu'il faut rétablir à la fin d'une scène (HDR et sortie : à la fin du jeu aussi).
 #[derive(Default, Debug)]
 pub struct Avant {
     pub sortie: Option<String>,
+    /// sortie mise à la place : si ce n'est plus elle, l'utilisateur a choisi depuis
+    pub sortie_posee: Option<String>,
     pub micro: Option<bool>,
     pub notifications: Option<u32>,
     pub energie: bool,
@@ -132,6 +140,16 @@ pub struct Choix {
     pub apps: Vec<(String, String)>,
     /// un écran fait du HDR
     pub hdr: bool,
+}
+
+/// Ce que l'éditeur demande à l'appli.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Demande {
+    /// remplir la scène avec l'état du PC
+    EtatActuel(usize),
+    Supprimer(usize),
+    /// raccourci tapé (l'enregistrer auprès de Windows)
+    Raccourci(usize),
 }
 
 pub struct Module {
@@ -163,6 +181,31 @@ impl Module {
         self.r.scenes.iter().position(|s| s.id == alias || crate::son::model::plier(&s.nom) == q || crate::son::model::plier(tr!(&s.nom)) == q)
     }
 
+    /// Nouvelle scène, vide.
+    pub fn ajouter(&mut self) -> usize {
+        let n = (1..).find(|n| !self.r.scenes.iter().any(|s| s.id == format!("scene-{n}"))).unwrap_or(1);
+        self.r.scenes.push(Scene { id: format!("scene-{n}"), nom: tr!("Ma scène {n}", n = n), ..Default::default() });
+        self.sale = true;
+        self.r.scenes.len() - 1
+    }
+
+    /// Retire une scène (finie avant, si c'est celle en cours).
+    pub fn supprimer(&mut self, i: usize) {
+        if i >= self.r.scenes.len() {
+            return;
+        }
+        let s = self.r.scenes.remove(i);
+        if defaut().iter().any(|d| d.id == s.id) {
+            self.r.supprimees.push(s.id);
+        }
+        self.active = self.active.filter(|a| *a != i).map(|a| a - (a > i) as usize);
+        self.sale = true;
+    }
+
+    pub fn marquer(&mut self) {
+        self.sale = true;
+    }
+
     pub fn nom(&self, i: usize) -> &str {
         self.r.scenes.get(i).map_or("", |s| tr!(&s.nom))
     }
@@ -175,13 +218,26 @@ impl Module {
     }
 
     /// Édition des scènes.
-    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &Choix) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pal: &Colors, c: &Choix) -> Option<Demande> {
         let mut sale = false;
+        let mut demande = None;
         // capture de test : une scène dépliée (`CENTRE_SCENE=<id>`)
         let ouverte = crate::stockage::essai().then(|| std::env::var("CENTRE_SCENE").ok()).flatten();
         for (i, s) in self.r.scenes.iter_mut().enumerate() {
             egui::CollapsingHeader::new(egui::RichText::new(tr!(&s.nom)).size(13.5)).id_salt(("scene", i)).default_open(ouverte.as_ref() == Some(&s.id)).show(ui, |ui| {
                 egui::Grid::new(("grille-scene", i)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label(egui::RichText::new(tr!("Nom")).color(pal.muted));
+                    ui.horizontal(|ui| {
+                        let mut n = tr!(&s.nom).to_string();
+                        if crate::dessin::champ(ui, ("sc-nom", i), &mut n, 220.0, |t| if t.trim().is_empty() { Err(tr!("Nom vide").into()) } else { Ok(t.trim().into()) }) {
+                            s.nom = n;
+                            sale = true;
+                        }
+                        if socle::icons::button(ui, socle::icons::Icon::Trash, 22.0, socle::icons::Look::tool(pal), tr!("Supprimer")).clicked() {
+                            demande = Some(Demande::Supprimer(i));
+                        }
+                    });
+                    ui.end_row();
                     ui.label(egui::RichText::new(tr!("Écran")).color(pal.muted));
                     egui::ComboBox::from_id_salt(("sc-ecran", i)).width(220.0).selected_text(action_nom(&s.ecran)).show_ui(ui, |ui| {
                         let mut choix = vec![Action::Garder, Action::Couper, Action::Eclairer];
@@ -192,19 +248,11 @@ impl Module {
                         }
                     });
                     ui.end_row();
-                    if c.hdr || s.hdr.is_some() {
-                        sale |= choix_option(ui, pal, "HDR", egui::IdSalt::new(("sc-hdr", i)), &mut s.hdr, &[(true, tr!("HDR actif").into()), (false, tr!("HDR coupé").into())]);
-                    }
+                    sale |= champ_hdr(ui, pal, egui::IdSalt::new(("sc-hdr", i)), &mut s.hdr, c);
                     if c.entrees.len() > 1 || s.entree.is_some() {
                         sale |= choix_option(ui, pal, tr!("Entrée vidéo"), egui::IdSalt::new(("sc-entree", i)), &mut s.entree, &c.entrees);
                     }
-                    ui.label(egui::RichText::new(tr!("Sortie audio")).color(pal.muted));
-                    let montre = crate::son::model::nom_montre(&c.sorties, &s.sortie).to_string();
-                    egui::ComboBox::from_id_salt(("sc-sortie", i)).width(220.0).selected_text(if montre.is_empty() { tr!("Ne rien changer") } else { &montre }).show_ui(ui, |ui| {
-                        sale |= ui.selectable_value(&mut s.sortie, String::new(), tr!("Ne rien changer")).changed();
-                        sale |= crate::son::panneau::choix_sorties(ui, &c.sorties, &mut s.sortie);
-                    });
-                    ui.end_row();
+                    sale |= champ_sortie(ui, pal, egui::IdSalt::new(("sc-sortie", i)), &mut s.sortie, c);
                     sale |= sorties_apps(ui, pal, i, &mut s.sorties_apps, c);
                     sale |= choix_texte(ui, pal, tr!("Alimentation"), egui::IdSalt::new(("sc-plan", i)), &mut s.energie, &c.plans);
                     ui.label(egui::RichText::new(tr!("Mise en veille")).color(pal.muted));
@@ -215,6 +263,12 @@ impl Module {
                     sale |= champ_led(ui, pal, &mut s.led);
                     ui.end_row();
                 });
+                let mut touche = [crate::raccourcis::entree(&s.id, tr!("Raccourci"), &s.raccourci)];
+                if socle::ui::raccourcis::editeur(ui, pal, crate::raccourcis::id_scene(i), "Control", &mut touche).is_some() {
+                    s.raccourci = touche[0].raccourci.map(|r| r.texte()).unwrap_or_default();
+                    demande = Some(Demande::Raccourci(i));
+                    sale = true;
+                }
                 ui.horizontal_wrapped(|ui| {
                     sale |= ui.checkbox(&mut s.notifications, tr!("Notifications coupées")).changed();
                     sale |= ui.checkbox(&mut s.hud, tr!("HUD affiché")).changed();
@@ -227,12 +281,22 @@ impl Module {
                     sale |= ui.checkbox(&mut s.priorites, tr!("Priorité IA")).changed();
                     sale |= ui.checkbox(&mut s.fin_video, tr!("Veille en fin de vidéo")).changed();
                     sale |= ui.checkbox(&mut s.fermer, tr!("Fermer les applis")).changed();
+                    if s.id == "jeu" {
+                        sale |= ui.checkbox(&mut self.r.jeu_auto, tr!("Se lance avec un jeu à fiche")).changed();
+                    }
                 });
+                if ui.button(tr!("Prendre l'état actuel")).on_hover_text(tr!("Écran, son, micro, alimentation et LED tels qu'ils sont")).clicked() {
+                    demande = Some(Demande::EtatActuel(i));
+                }
             });
+        }
+        if ui.button(tr!("+ Scène")).clicked() {
+            self.ajouter();
         }
         if sale {
             self.sale = true;
         }
+        demande
     }
 }
 
@@ -243,6 +307,24 @@ pub fn action_nom(a: &Action) -> String {
         Action::Eclairer => tr!("Éclairer").into(),
         Action::Niveau(n) => crate::ecran::panneau::nom_niveau(n).into(),
     }
+}
+
+/// Choix du HDR (scènes, fiches), si un écran en fait.
+pub fn champ_hdr(ui: &mut egui::Ui, pal: &Colors, id: egui::IdSalt, v: &mut Option<bool>, c: &Choix) -> bool {
+    (c.hdr || v.is_some()) && choix_option(ui, pal, "HDR", id, v, &[(true, tr!("HDR actif").into()), (false, tr!("HDR coupé").into())])
+}
+
+/// Choix de la sortie audio (scènes, fiches).
+pub fn champ_sortie(ui: &mut egui::Ui, pal: &Colors, id: egui::IdSalt, v: &mut String, c: &Choix) -> bool {
+    let mut change = false;
+    ui.label(egui::RichText::new(tr!("Sortie audio")).color(pal.muted));
+    let montre = crate::son::model::nom_montre(&c.sorties, v).to_string();
+    egui::ComboBox::from_id_salt(id).width(220.0).selected_text(if montre.is_empty() { tr!("Ne rien changer") } else { &montre }).show_ui(ui, |ui| {
+        change |= ui.selectable_value(v, String::new(), tr!("Ne rien changer")).changed();
+        change |= crate::son::panneau::choix_sorties(ui, &c.sorties, v);
+    });
+    ui.end_row();
+    change
 }
 
 /// Champ « LED » (scènes, fiches) : vérifié à la sortie du champ. Renvoie vrai si changé.
@@ -391,12 +473,27 @@ mod tests {
 
     #[test]
     fn ancienne_version_completee() {
-        let mut r = Reglages { scenes: defaut()[..4].to_vec() };
+        let mut r = Reglages { scenes: defaut()[..4].to_vec(), ..Default::default() };
         r.scenes[2] = Scene { id: "dodo".into(), nom: "Dodo".into(), ecran: Action::Niveau("Nuit".into()), minuterie: 60, ..Default::default() };
         r.scenes[0].hud = false; // réglage de l'utilisateur : gardé
         completer(&mut r);
         assert_eq!(r.scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["jeu", "film", "dodo", "travail", "ia"]);
         assert_eq!(r.scenes[2], dodo());
         assert!(!r.scenes[0].hud);
+    }
+
+    /// Une scène livrée supprimée ne revient pas au lancement ; les réglages d'avant sont repris tels quels.
+    #[test]
+    fn supprimee_reste_supprimee() {
+        let mut r = Reglages { supprimees: vec!["film".into()], ..Default::default() };
+        r.scenes.retain(|s| s.id != "film");
+        completer(&mut r);
+        assert!(!r.scenes.iter().any(|s| s.id == "film"));
+        // fichier de la 0.17
+        let j = r#"{"scenes":[{"id":"jeu","nom":"Jeu","ecran":"Eclairer","sortie":"Casque","minuterie":12},{"id":"film","nom":"Ciné","led":"off"}]}"#;
+        let mut r: Reglages = serde_json::from_str(j).unwrap();
+        completer(&mut r);
+        assert_eq!((r.scenes[0].sortie.as_str(), r.scenes[0].minuterie, r.scenes[1].nom.as_str(), r.scenes[1].raccourci.as_str(), r.jeu_auto), ("Casque", 12, "Ciné", "", false));
+        assert_eq!(r.scenes.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["jeu", "film", "dodo", "travail", "ia"]);
     }
 }

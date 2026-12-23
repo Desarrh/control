@@ -200,10 +200,11 @@ impl Module {
 
     /// Enregistre les réglages modifiés ; l'overlay les recharge à chaud.
     pub fn flush(&mut self) {
-        if std::mem::take(&mut self.sale)
-            && let Err(e) = crate::stockage::sauver("hud", &self.r)
-        {
-            avis::erreur(e);
+        if std::mem::take(&mut self.sale) {
+            if let Err(e) = crate::stockage::sauver("hud", &self.r) {
+                avis::erreur(e);
+            }
+            overlay::commander(overlay::RELIRE);
         }
     }
 }

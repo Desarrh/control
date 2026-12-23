@@ -5,7 +5,7 @@
 //! passent surtout par UDP, dont Windows ne mesure pas la latence.
 
 use std::net::{Ipv4Addr, ToSocketAddrs};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
@@ -13,6 +13,16 @@ use windows_sys::Win32::NetworkManagement::IpHelper::*;
 /// Dernier aller-retour en ms ; `u32::MAX` = pas de réponse.
 static RTT: AtomicU32 = AtomicU32::new(u32::MAX);
 static HOTE: Mutex<String> = Mutex::new(String::new());
+/// le HUD est visible et montre le ping ; sinon le fil dort
+static ACTIF: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+pub fn activer(oui: bool) {
+    if let Ok(mut a) = ACTIF.0.lock()
+        && *a != oui {
+            *a = oui;
+            ACTIF.1.notify_all();
+        }
+}
 
 pub fn dernier() -> Option<u32> {
     let v = RTT.load(Ordering::Relaxed);
@@ -51,21 +61,22 @@ pub fn une_fois(ip: Ipv4Addr) -> Option<u32> {
     }
 }
 
-/// `actif()` : on ne pingue que si le HUD est visible et affiche le ping.
-pub fn demarrer(actif: impl Fn() -> bool + Send + 'static) {
+/// Un ping toutes les 2 s tant que `activer(true)`, aucun réveil sinon.
+pub fn demarrer() {
     std::thread::Builder::new()
         .name("ping".into())
         .spawn(move || {
             let mut cache: (String, Option<Ipv4Addr>) = (String::new(), None);
             loop {
-                if actif() {
-                    let h = HOTE.lock().map(|g| g.clone()).unwrap_or_default();
-                    if h != cache.0 || cache.1.is_none() {
-                        cache = (h.clone(), resoudre(&h));
-                    }
-                    let v = cache.1.and_then(une_fois);
-                    RTT.store(v.unwrap_or(u32::MAX), Ordering::Relaxed);
+                let Ok(a) = ACTIF.0.lock() else { return };
+                let Ok(a) = ACTIF.1.wait_while(a, |a| !*a) else { return };
+                drop(a);
+                let h = HOTE.lock().map(|g| g.clone()).unwrap_or_default();
+                if h != cache.0 || cache.1.is_none() {
+                    cache = (h.clone(), resoudre(&h));
                 }
+                let v = cache.1.and_then(une_fois);
+                RTT.store(v.unwrap_or(u32::MAX), Ordering::Relaxed);
                 std::thread::sleep(Duration::from_secs(2));
             }
         })

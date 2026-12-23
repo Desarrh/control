@@ -94,6 +94,16 @@ pub fn id_editeur() -> egui::Id {
     egui::Id::unique("centre.raccourcis")
 }
 
+/// Le même, pour le raccourci de la scène `i`.
+pub fn id_scene(i: usize) -> egui::Id {
+    egui::Id::unique(("centre.raccourci-scene", i))
+}
+
+/// Une ligne de l'éditeur sans valeur par défaut (raccourci d'une scène).
+pub fn entree(id: &str, nom: &str, t: &str) -> Entree {
+    Entree::depuis_texte(id, nom, None, t)
+}
+
 /// Lignes de l'éditeur du socle. Un raccourci que l'éditeur ne sait pas écrire (Win, boutons
 /// de souris, tapés à la main avant 0.8.0) reste actif : il est montré dans le nom, « — » à
 /// droite, et n'est remplacé que si l'utilisateur en saisit un autre.

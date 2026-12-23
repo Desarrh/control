@@ -42,6 +42,9 @@ pub struct Module {
     dernier_pid: u32,
     /// sorties par app de la scène active : devant celles qui sont mémorisées
     scene: Vec<(String, String)>,
+    /// périphérique changé : numéro de la lecture attendue avant la bascule automatique
+    periph: Option<u64>,
+    vumetre: bool,
 }
 
 fn arrondi_pct(v: f32) -> String {
@@ -81,13 +84,62 @@ impl Module {
             prioritaire_la: false,
             dernier_pid: 0,
             scene: vec![],
+            periph: None,
+            vumetre: false,
         };
         a.rafraichir();
         a.prioritaire_la = bascule_auto(&a.sorties, &a.moteur.reglages.prioritaire, "", false).1;
         a
     }
 
-    /// Relit l'état audio et applique mémoire et profils aux nouvelles sessions.
+    /// Signal de Windows (appli qui joue, périphérique) : lecture demandée, `lecture` suit.
+    pub fn signal(&mut self, peripherique: bool) -> Option<String> {
+        if peripherique {
+            self.audio.oublier();
+        }
+        match self.audio.relire() {
+            Some(n) => {
+                if peripherique {
+                    self.periph = Some(n);
+                }
+                None
+            }
+            None if peripherique => self.peripheriques(),
+            None => {
+                self.rafraichir();
+                None
+            }
+        }
+    }
+
+    /// Une lecture demandée est arrivée.
+    pub fn lecture(&mut self) -> Option<String> {
+        if self.periph.is_some_and(|n| n <= self.audio.lu()) {
+            self.periph = None;
+            return self.peripheriques();
+        }
+        self.rafraichir();
+        None
+    }
+
+    /// Avant de se fier au volume d'une appli (raccourci, début d'un jeu) : il a pu changer dans le
+    /// mélangeur de Windows, qui ne prévient pas. Attend la lecture, sauf si elle est récente.
+    fn frais(&mut self) {
+        if self.dernier_lu.elapsed() > Duration::from_secs(1)
+            && let Some(n) = self.audio.relire() {
+                self.audio.attendre(n, Duration::from_millis(100));
+            }
+        self.rafraichir();
+    }
+
+    /// Onglet Son à l'écran ou non.
+    pub fn vumetre(&mut self, oui: bool) {
+        if self.vumetre != oui {
+            self.vumetre = self.audio.vumetre(oui) && oui;
+        }
+    }
+
+    /// Prend le dernier état lu et applique mémoire et profils aux nouvelles sessions.
     pub fn rafraichir(&mut self) {
         self.sorties = self.audio.sorties().unwrap_or_default();
         match self.audio.sessions() {
@@ -161,9 +213,8 @@ impl Module {
         self.sessions.iter().find(|s| s.app == app)?.sortie.clone()
     }
 
-    /// Changement de périphérique : relire, puis bascule automatique éventuelle.
-    pub fn peripheriques(&mut self) -> Option<String> {
-        self.audio.oublier();
+    /// Changement de périphérique lu : bascule automatique éventuelle.
+    fn peripheriques(&mut self) -> Option<String> {
         self.rafraichir();
         let r = &self.moteur.reglages;
         let (cible, la) = bascule_auto(&self.sorties, &r.prioritaire, &r.repli, self.prioritaire_la);
@@ -189,6 +240,7 @@ impl Module {
 
     /// Volume général changé ailleurs (touches du clavier, Windows). Vrai si l'infobulle change.
     pub fn general_change(&mut self, v: f32, muet: bool) -> bool {
+        self.audio.general_vu(v, muet);
         let avant = std::mem::replace(&mut self.general, (v, muet));
         (pct(avant.0), avant.1) != (pct(v), muet)
     }
@@ -205,6 +257,7 @@ impl Module {
         if let Some(pid) = self.moteur.actif.as_ref().map(|a| a.pid) {
             self.fin(pid);
         }
+        self.audio.finir();
     }
 
     /// Une ligne pour l'infobulle et l'accueil : sortie et volume.
@@ -229,7 +282,9 @@ impl Module {
     }
 
     pub fn on_show(&mut self) {
-        self.rafraichir();
+        if self.audio.relire().is_none() {
+            self.rafraichir();
+        }
     }
 
     /// Molette sur l'icône : volume général.
@@ -246,7 +301,7 @@ impl Module {
 
     /// Raccourcis de l'appli au premier plan : volume ou sourdine. Monter le son le rétablit.
     pub fn premier_plan_volume(&mut self, exe: &str, g: Geste) -> String {
-        self.rafraichir();
+        self.frais();
         let Some(s) = trouver_exe(&self.sessions, exe).cloned() else {
             return tr!("{app} : aucun son", app = crate::son::audio::cle(exe));
         };
@@ -298,6 +353,9 @@ impl Module {
         }
         self.dernier_pid = pid;
         let app = crate::son::audio::cle(exe);
+        if self.moteur.profil_de(&app).is_some() {
+            self.frais(); // les volumes d'avant le jeu
+        }
         let nom = self.moteur.premier_plan(&*self.audio, &app, pid)?;
         tray::attendre_fin(pid);
         self.rafraichir();
@@ -350,7 +408,9 @@ impl Module {
     // --- dessin ------------------------------------------------------------------------------
 
     pub fn ui(&mut self, ui: &mut Ui, pal: &Colors) {
-        if self.dernier_lu.elapsed() > Duration::from_secs(1) {
+        // son sur son propre fil : il prévient quand quelque chose bouge
+        let annonce = self.vumetre;
+        if !annonce && self.dernier_lu.elapsed() > Duration::from_secs(1) {
             self.rafraichir();
         }
         self.cretes = self.audio.cretes();
@@ -360,8 +420,10 @@ impl Module {
         for a in actions {
             self.appliquer(a);
         }
-        // vumètre : ~20 images/s, seulement onglet ouvert
-        ctx.request_repaint_after(Duration::from_millis(50));
+        if !annonce {
+            // vumètre : ~20 images/s, seulement onglet ouvert
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
     }
 
     fn dessiner(&mut self, ui: &mut Ui, pal: &Colors, ctx: &egui::Context, act: &mut Vec<Action>) {
