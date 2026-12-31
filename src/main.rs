@@ -564,6 +564,8 @@ impl ApplicationHandler<UserEvent> for Runner {
             }
         }
         if !test {
+            // coché dans l'installeur Copper, ou par une version d'avant : on le garde
+            a.r.demarrage_windows |= tray::autostart_actif();
             tray::autostart(a.r.demarrage_windows);
             if let Some((pid, exe, h)) = tray::premier_plan_actuel() {
                 a.premier_plan(pid, exe, h);

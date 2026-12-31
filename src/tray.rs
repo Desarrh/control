@@ -753,6 +753,13 @@ fn cle_run() -> Option<windows_sys::Win32::System::Registry::HKEY> {
 /// Démarrage avec Windows : HKCU\…\Run, valeur « Centre ». Écrit par l'exe lui-même
 /// (lancé via explorer.exe, pour échapper à la virtualisation MSIX). Les entrées des anciennes
 /// applis (Pénombre, Mixeur, HUD) sont retirées : le Centre les remplace.
+/// Control est déjà lancé au démarrage de Windows.
+pub fn autostart_actif() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), wide("Centre").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) == 0 }
+}
+
 pub fn autostart(on: bool) {
     use windows_sys::Win32::System::Registry::*;
     let Some(h) = cle_run() else { return };

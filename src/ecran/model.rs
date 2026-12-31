@@ -234,7 +234,7 @@ pub struct Auto {
 
 impl Default for Auto {
     fn default() -> Self {
-        Auto { actif: true, mode: Mode::HeurePerso, soir: "21:00".into(), nuit: "23:00".into(), matin: "07:00".into(), lat: 48.85, lon: 2.35, decalage: 0, transition_min: 30, tardif: true }
+        Auto { actif: false, mode: Mode::HeurePerso, soir: "21:00".into(), nuit: "23:00".into(), matin: "07:00".into(), lat: 48.85, lon: 2.35, decalage: 0, transition_min: 30, tardif: false }
     }
 }
 
@@ -610,6 +610,8 @@ mod tests {
     #[test]
     fn auto_complet_et_report() {
         let mut r = Reglages::default();
+        assert!(!r.auto.actif && !r.auto.tardif, "à l'installation, l'écran ne change pas tout seul");
+        r.auto.actif = true;
         let h = Horloge { epoch_min: 1000, minute: 1262, jour_an: 343, utc: 60 };
         let (_, rendu, c) = etat_auto(&r, h, 10).unwrap();
         assert_eq!(c.vers, 1);

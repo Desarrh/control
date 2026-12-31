@@ -53,6 +53,8 @@ impl Default for Elements {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Reglages {
+    /// masqué à l'installation ; un fichier d'avant sans ce champ reste automatique
+    #[serde(default)]
     pub mode: Mode,
     pub coin: Coin,
     /// Hauteur de police en pixels.
@@ -80,7 +82,7 @@ impl Default for Reglages {
             "startmenuexperiencehost.exe", "lockapp.exe", "shellexperiencehost.exe",
         ];
         Reglages {
-            mode: Mode::Auto,
+            mode: Mode::Masque,
             coin: Coin::HautGauche,
             taille: 16,
             opacite: 0.85,

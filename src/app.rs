@@ -100,7 +100,7 @@ pub struct Reglages {
 
 impl Default for Reglages {
     fn default() -> Self {
-        Reglages { sombre: None, langue: String::new(), onglet: Onglet::Accueil, raccourcis: raccourcis::defauts(), demarrage_windows: true, maj: Default::default(), apparence: Default::default() }
+        Reglages { sombre: None, langue: String::new(), onglet: Onglet::Accueil, raccourcis: raccourcis::defauts(), demarrage_windows: false, maj: Default::default(), apparence: Default::default() }
     }
 }
 
@@ -2865,6 +2865,7 @@ mod tests {
         use presence::Action as P;
         let mut a = app();
         let ia = a.scenes.trouver("ia").unwrap();
+        (a.presence.r.absent_led, a.presence.r.absent_micro) = (true, true);
         a.micro.couper(false);
         a.appliquer_presence(vec![P::Partir, P::IaDebut]);
         assert!(a.led.absent && a.micro.est_coupe());

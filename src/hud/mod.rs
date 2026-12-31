@@ -264,7 +264,7 @@ mod tests {
         let mut m = Module::new(true);
         assert!(m.thread.is_none());
         assert_eq!(m.basculer(), tr!("HUD affiché"));
-        assert_eq!(m.resume(), tr!("HUD automatique"));
+        assert_eq!(m.resume(), tr!("HUD masqué"));
         m.r.taille = 22;
         m.sale = true;
         m.flush();

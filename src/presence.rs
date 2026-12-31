@@ -87,21 +87,23 @@ pub struct Reglages {
     pub fermer: Vec<String>,
 }
 
+/// Rien d'automatique tant que l'utilisateur ne l'a pas coché : un PC qui met en pause, coupe le micro
+/// ou éteint l'écran tout seul passe pour une panne.
 impl Default for Reglages {
     fn default() -> Self {
         let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect();
         Reglages {
-            absent: true,
+            absent: false,
             inactivite_min: 2,
-            ecran_min: 5,
-            absent_medias: true,
-            absent_led: true,
-            absent_micro: true,
-            ia_auto: true,
+            ecran_min: 0,
+            absent_medias: false,
+            absent_led: false,
+            absent_micro: false,
+            ia_auto: false,
             ia_exes: v(&["python", "pythonw", "ollama", "ollama_llama_server", "llama-server", "koboldcpp", "lm studio", "lms", "comfyui"]),
             ia_seuil: 40,
             ia_basses: v(&["lecteur", "memoire"]),
-            soir: true,
+            soir: false,
             coucher: ["23:30".into(), "00:30".into()],
             reveil: ["07:30".into(), "09:30".into()],
             jours: [true, true],
@@ -452,6 +454,8 @@ impl Module {
         crate::dessin::section(ui, |ui| {
             c = ui.checkbox(&mut self.r.absent_micro, tr!("Couper en mon absence")).on_hover_text(tr!("Rétabli au retour")).changed();
         });
+        // cochée ici, elle doit marcher sans aller activer « Je reviens »
+        self.r.absent |= c && self.r.absent_micro;
         self.sale |= c;
         c
     }
@@ -483,8 +487,10 @@ impl Module {
         ui.horizontal(|ui| {
             ui.label(tr!("Absent après"));
             sale |= ui.add(egui::DragValue::new(&mut r.inactivite_min).range(1..=120).suffix(" min")).changed();
-            ui.label(tr!("Écran éteint après"));
-            sale |= ui.add(egui::DragValue::new(&mut r.ecran_min).range(0..=120).suffix(" min")).changed();
+            let jamais = r.ecran_min == 0;
+            ui.label(if jamais { tr!("Écran éteint") } else { tr!("Écran éteint après") });
+            let n = egui::DragValue::new(&mut r.ecran_min).range(0..=120).suffix(if jamais { "" } else { " min" });
+            sale |= ui.add(n.custom_formatter(|n, _| if n < 1.0 { tr!("jamais").to_string() } else { n.to_string() })).changed();
         });
         ui.horizontal_wrapped(|ui| {
             sale |= ui.checkbox(&mut r.absent_medias, tr!("Pause des médias")).changed();
@@ -642,7 +648,21 @@ mod tests {
     fn m() -> (Module, std::sync::Arc<std::sync::Mutex<FauxEtat>>) {
         let f = Faux::default();
         let t = f.t.clone();
-        (Module::avec(Box::new(f), Reglages { soir: false, ..Default::default() }), t)
+        (Module::avec(Box::new(f), Reglages { absent: true, ecran_min: 5, absent_medias: true, absent_led: true, absent_micro: true, ia_auto: true, ..Default::default() }), t)
+    }
+
+    /// Première installation : parti une heure, en pleine nuit, une IA qui calcule. Rien ne bouge.
+    #[test]
+    fn rien_d_automatique_a_l_installation() {
+        let f = Faux::default();
+        let t = f.t.clone();
+        let mut p = Module::avec(Box::new(f), Reglages::default());
+        (t.lock().unwrap().inactif, t.lock().unwrap().gpu, t.lock().unwrap().local) = (3600, 90.0, (4, 23, 45));
+        for s in (0..7200).step_by(60) {
+            t.lock().unwrap().secondes = s;
+            assert_eq!(p.tick(), []);
+        }
+        assert!(!p.absent() && !p.en_soiree() && t.lock().unwrap().pauses == 0);
     }
 
     #[test]

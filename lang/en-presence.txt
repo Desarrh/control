@@ -19,6 +19,7 @@ calcul d'IA = AI workload
 Mode IA = AI mode
 Jamais de veille = Never sleep
 Écran éteint = Screen off
+jamais = never
 
 # --- rituel du soir ---
 RITUEL DU SOIR = BEDTIME RITUAL

@@ -1222,7 +1222,7 @@ mod tests {
             return;
         }
         let (mut a, _f) = app();
-        (a.r.auto.actif, a.r.auto.transition_min) = (true, 0);
+        (a.r.auto.actif, a.r.auto.tardif, a.r.auto.transition_min) = (true, true, 0);
         (a.r.auto.nuit, a.r.auto.soir, a.r.auto.matin) = ("00:00".into(), "23:58".into(), "23:59".into());
         a.appliquer();
         assert!(horloge().minute < 10 || a.calcul().fond != a.r.niveaux[2].etat, "assombrie");

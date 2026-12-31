@@ -100,8 +100,7 @@ pub struct Reglages {
 
 impl Default for Reglages {
     fn default() -> Self {
-        let e = |n: &str, a| (n.to_string(), a);
-        Reglages { normal: None, couleur: [0, 120, 255], appareils: vec![], ecran: vec![e("Jour", AvecEcran::Normal), e("Soir", AvecEcran::Tamise), e("Nuit", AvecEcran::Eteint), e("Grotte", AvecEcran::Eteint)], tamise: [60, 0, 0], port: 6742, tache: "Centre OpenRGB".into(), windows: true, tailles: vec![], pompe: true }
+        Reglages { normal: None, couleur: [0, 120, 255], appareils: vec![], ecran: vec![], tamise: [60, 0, 0], port: 6742, tache: "Centre OpenRGB".into(), windows: true, tailles: vec![], pompe: true }
     }
 }
 
@@ -629,7 +628,9 @@ mod tests {
     use super::*;
 
     fn m() -> Module {
-        let mut m = Module::avec(Reglages::default(), None);
+        // à l'installation, les LED ne suivent pas l'écran
+        assert!(Reglages::default().ecran.is_empty());
+        let mut m = Module::avec(Reglages { ecran: [("Soir", AvecEcran::Tamise), ("Nuit", AvecEcran::Eteint), ("Grotte", AvecEcran::Eteint)].map(|(n, a)| (n.to_string(), a)).to_vec(), ..Default::default() }, None);
         m.fondu = Duration::ZERO;
         m
     }

@@ -102,15 +102,21 @@ struct Memoire {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Reglages {
+    /// décochée à l'installation ; un fichier d'avant sans ce champ garde l'alerte
+    #[serde(default = "oui")]
     alerte: bool,
     /// dernière lecture (secondes Unix)
     lu: u64,
     valeurs: BTreeMap<String, Memoire>,
 }
 
+fn oui() -> bool {
+    true
+}
+
 impl Default for Reglages {
     fn default() -> Self {
-        Reglages { alerte: true, lu: 0, valeurs: BTreeMap::new() }
+        Reglages { alerte: false, lu: 0, valeurs: BTreeMap::new() }
     }
 }
 
@@ -440,7 +446,8 @@ mod tests {
         Some(Charge::Pct(p))
     }
     fn module() -> Module {
-        Module { r: Reglages::default(), appareils: vec![], connectes: HashMap::new(), rx: None, sale: false }
+        assert!(!Reglages::default().alerte, "rien de coché à l'installation");
+        Module { r: Reglages { alerte: true, ..Default::default() }, appareils: vec![], connectes: HashMap::new(), rx: None, sale: false }
     }
     const T: u64 = 1_800_000_000;
 
