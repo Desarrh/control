@@ -1,6 +1,6 @@
 # Control
 
-**[⬇ Télécharger Control.exe / Download Control.exe](https://github.com/Desarrh/control/releases/latest/download/Control.exe)** (Windows 10/11, x64, portable)
+**[⬇ Download Control.exe](https://github.com/Desarrh/control/releases/latest/download/Control.exe)** (Windows 10/11, x64, portable)
 
 Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Control page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/centre.md)
 
