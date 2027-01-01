@@ -4,6 +4,8 @@
 
 Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Control page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/centre.md)
 
+<p align="center"><img src="docs/capture.png" width="800" alt="Control"><br><sub>Wallpaper: David Revoy, CC BY 4.0, peppercarrot.com</sub></p>
+
 Formerly Centre. All the PC's hardware settings in one Windows app: one exe in the background, one tray icon, one large panel with tabs. Written in Rust (egui, CPU rendering), French and English (hand-written), portable, no admin rights, ~0 % CPU at rest. The LED tab talks to [OpenRGB](https://openrgb.org)'s SDK server, installed separately.
 
 **Nothing runs by itself after install** (v0.20.1): away mode, bedtime reminders, automatic evening/night screen, AI scene, in-game overlay, LEDs following the screen, battery notice and start with Windows are all off until you turn them on.
